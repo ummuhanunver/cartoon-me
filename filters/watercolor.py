@@ -57,7 +57,7 @@ def _paper_and_pigment(colors):
 
     # White paper shows through; pigment collects unevenly on its surface.
     density = 0.92 * (1.0 - colors)
-    density *= (1.0 + 0.07 * fine + 0.10 * coarse)[:, :, None]
+    density *= (1.0 + 0.04 * fine + 0.06 * coarse)[:, :, None]
     painted = 1.0 - density - pooling[:, :, None] * (1.0 - gray[:, :, None])
     return np.clip(np.rint(painted * 255.0), 0, 255).astype(np.uint8)
 
