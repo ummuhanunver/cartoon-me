@@ -1,4 +1,5 @@
 import streamlit as st
+import streamlit.components.v1 as components
 import numpy as np
 from PIL import Image
 import importlib
@@ -6,6 +7,7 @@ import io
 import html
 import uuid
 from datetime import datetime
+from textwrap import dedent
 
 st.set_page_config(
     page_title="Cartoon Me! | Digital Art Lab",
@@ -64,9 +66,7 @@ html,body,[data-testid="stAppViewContainer"]{background:radial-gradient(circle a
 .panel{background:linear-gradient(145deg,rgba(47,30,69,.88),rgba(27,16,44,.94));border:1px solid #68419a;border-radius:18px;padding:1.15rem}
 .panel-heading{color:#fffaff;font-family:'Space Grotesk',sans-serif;font-size:1.15rem;font-weight:700;margin-bottom:.6rem}
 .muted{color:var(--muted);font-size:.84rem}
-.filter-tile{background:linear-gradient(145deg,#30204a,#1c112e);border:1px solid #68419a;border-radius:15px;padding:.8rem .35rem;text-align:center;min-height:100px}
-.filter-tile.selected{border:2px solid var(--yellow);box-shadow:0 0 0 3px rgba(232,255,0,.1)}
-.tile-emoji{font-size:1.8rem}.tile-name{color:#fff;font-weight:800;font-size:.82rem}.tile-tag{color:#b9abc9;font-size:.57rem;letter-spacing:.12em}
+.tile-emoji{font-size:1.8rem}
 [data-testid="stSelectbox"]>div>div{background:#1b102d!important;border:1px solid #7950a8!important;border-radius:12px!important;color:white!important}
 [data-testid="stSlider"] label,[data-testid="stFileUploader"] label{color:#eee4fa!important;font-weight:700!important}
 [data-testid="stFileUploader"] section{background:rgba(26,15,43,.8)!important;border:2px dashed #b14cff!important;border-radius:17px!important}
@@ -80,6 +80,65 @@ html,body,[data-testid="stAppViewContainer"]{background:radial-gradient(circle a
 .gallery-title{font-weight:800;color:#fff;margin:.5rem 0 .15rem}
 .gallery-meta{color:#b9abc9;font-size:.72rem;margin-bottom:.5rem}
 .footer{color:#9886ad;text-align:center;font-size:.75rem;letter-spacing:.08em;padding-top:2rem}
+.filter-tile {
+    position: relative;
+    height: 300px;
+    padding: 0;
+    overflow: hidden;
+    border-radius: 18px;
+    border: 1px solid #68419a;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    background: #26143a;
+}
+
+.tile-image {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    margin: 0;
+    border-radius: 0;
+    z-index: 0;
+}
+
+.tile-overlay {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    background: linear-gradient(
+        to top,
+        rgba(16, 9, 31, .95),
+        rgba(16, 9, 31, .05)
+    );
+}
+
+.tile-content {
+    position: relative;
+    z-index: 2;
+    padding: 20px 8px;
+    text-align: center;
+}
+
+.tile-name {
+    color: white;
+    font-size: 1.1rem;
+    font-weight: 800;
+}
+
+.tile-tag {
+    color: #e0d2ef;
+    font-size: .75rem;
+    letter-spacing: .12em;
+    margin-top: 5px;
+}
+
+.filter-tile.selected {
+    border: 3px solid var(--yellow);
+    box-shadow: 0 0 0 3px rgba(232,255,0,.1);
+}
 </style>
 """, unsafe_allow_html=True)
 
@@ -94,7 +153,7 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 # Animated five-filter banner, duplicated for seamless loop
-st.markdown('<div class="section-kicker">EXPLORE THE STYLES</div><div class="section-title">Find your creative side.</div><div class="section-copy"></div>', unsafe_allow_html=True)
+st.markdown('<div class="section-kicker">EXPLORE THE STYLES</div><div class="section-copy"></div>', unsafe_allow_html=True)
 # Each image should be saved in the project's assets folder using these filenames:
 # cartoon.png, sketch.png, pixel_art.png, watercolor.png, pop_art.png
 from pathlib import Path
@@ -122,15 +181,152 @@ def banner_card(name):
 banner_items = "".join(banner_card(name) for name in FILTERS)
 st.markdown(f'<div class="marquee-shell"><div class="marquee-track">{banner_items}{banner_items}</div></div>', unsafe_allow_html=True)
 
-st.markdown('<div class="neon-rule"></div><div id="studio"></div><div class="section-kicker">01 / CREATE YOUR ARTWORK</div><div class="section-title">The Filter Studio</div><div class="section-copy">Choose a style, upload a photo, adjust the intensity and create your artwork.</div>', unsafe_allow_html=True)
+st.markdown('<div class="neon-rule"></div><div id="studio"></div><div class="section-kicker">01 / CREATE YOUR ARTWORK</div><div class="section-title">The Filter Studio</div>', unsafe_allow_html=True)
 
 # FILTER SELECTOR
+CARD_IMAGES = {
+    "Cartoon": "cartoon_card.png",
+    "Pencil Sketch": "sketch_card.jpeg",
+    "Pixel Art": "pixel_card.jpeg",
+    "Watercolor": "watercolor_card.jpeg",
+    "Pop Art": "popart_card.jpeg",
+}
+
 tile_cols = st.columns(5)
+
 for col, (name, (_, _, emoji, tag, _)) in zip(tile_cols, FILTERS.items()):
     with col:
-        selected_class = "selected" if st.session_state.selected_filter == name else ""
-        st.markdown(f'<div class="filter-tile {selected_class}"><div class="tile-emoji">{emoji}</div><div class="tile-name">{html.escape(name)}</div><div class="tile-tag">{tag}</div></div>', unsafe_allow_html=True)
-        if st.button("Choose", key=f"choose_{name}", use_container_width=True):
+        selected_class = (
+            "selected"
+            if st.session_state.selected_filter == name
+            else ""
+        )
+
+        image_path = ASSET_DIR / CARD_IMAGES[name]
+
+        if image_path.exists():
+            encoded = base64.b64encode(
+                image_path.read_bytes()
+            ).decode("ascii")
+
+            image_html = f'''
+                <img class="tile-image"
+                src="data:image/jpeg;base64,{encoded}">
+            '''
+        else:
+            image_html = ""
+
+        if image_path.exists():
+            encoded = base64.b64encode(image_path.read_bytes()).decode("ascii")
+            image_html = (
+                f'<img class="tile-image" '
+                f'src="data:image/jpeg;base64,{encoded}" '
+                f'alt="{html.escape(name)}">'
+            )
+        else:
+            image_html = (
+                f'<div class="tile-fallback">{emoji}</div>'
+            )
+
+        selected_border = (
+            "3px solid #e8ff00" if selected_class == "selected"
+            else "1px solid #68419a"
+        )
+
+        tile_html = f"""
+        <!DOCTYPE html>
+        <html>
+        <head>
+        <meta charset="utf-8">
+        <style>
+            * {{ box-sizing: border-box; }}
+            html, body {{
+                margin: 0;
+                padding: 0;
+                width: 100%;
+                height: 100%;
+                overflow: hidden;
+                background: transparent;
+                font-family: Arial, sans-serif;
+            }}
+            .filter-tile {{
+                position: relative;
+                width: 100%;
+                height: 300px;
+                overflow: hidden;
+                border-radius: 20px;
+                border: {selected_border};
+                background: #26143a;
+            }}
+            .tile-image {{
+                position: absolute;
+                inset: 0;
+                width: 100%;
+                height: 100%;
+                object-fit: cover;
+                display: block;
+            }}
+            .tile-overlay {{
+                position: absolute;
+                inset: 0;
+                background: linear-gradient(
+                    to top,
+                    rgba(16, 9, 31, .96) 0%,
+                    rgba(16, 9, 31, .48) 38%,
+                    rgba(16, 9, 31, .04) 100%
+                );
+            }}
+            .tile-content {{
+                position: absolute;
+                z-index: 2;
+                left: 6px;
+                right: 6px;
+                bottom: 18px;
+                text-align: center;
+                color: #ffffff;
+            }}
+            .tile-name {{
+                font-size: 22px;
+                line-height: 1.25;
+                font-weight: 800;
+                margin-bottom: 7px;
+            }}
+            .tile-tag {{
+                color: #d8c9e7;
+                font-size: 13px;
+                letter-spacing: 2px;
+                font-weight: 600;
+            }}
+            .tile-fallback {{
+                position: absolute;
+                inset: 0;
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                font-size: 64px;
+            }}
+        </style>
+        </head>
+        <body>
+            <div class="filter-tile">
+                {image_html}
+                <div class="tile-overlay"></div>
+                <div class="tile-content">
+                    <div class="tile-name">{html.escape(name)}</div>
+                    <div class="tile-tag">{html.escape(tag)}</div>
+                </div>
+            </div>
+        </body>
+        </html>
+        """
+
+        components.html(tile_html, height=306, scrolling=False)
+
+        if st.button(
+            "Choose",
+            key=f"choose_{name}",
+            use_container_width=True
+        ):
             st.session_state.selected_filter = name
             st.session_state.processed_image = None
             st.session_state.processed_filter = None
@@ -165,14 +361,14 @@ with original_col:
     if image_array is not None:
         st.image(image_array, use_container_width=True)
     else:
-        st.info("📸 Upload a photo to preview it here.")
+        st.info("Upload a photo to preview it here.")
 
 with result_col:
     st.markdown(f'<div class="panel-heading">✦ {html.escape(selected)} result</div>', unsafe_allow_html=True)
     if st.session_state.processed_image is not None and st.session_state.processed_filter == selected:
         st.image(st.session_state.processed_image, use_container_width=True)
     else:
-        st.info("✨ Your artwork will appear here after you apply the filter.")
+        st.info("Your artwork will appear here after you apply the filter.")
 
 action_col, _ = st.columns([1, 2])
 with action_col:
@@ -233,7 +429,7 @@ if st.session_state.processed_image is not None and st.session_state.processed_f
     )
 
 # GALLERY
-st.markdown('<div class="neon-rule"></div><div class="section-kicker">02 / YOUR CREATIONS</div><div class="section-title">My Gallery</div><div class="section-copy">Every artwork you create is collected here. Download your favorites whenever you like.</div>', unsafe_allow_html=True)
+st.markdown('<div class="neon-rule"></div><div class="section-kicker">02 / YOUR CREATIONS</div><div class="section-title">Gallery</div><div class="section-copy">Every artwork you create is collected here.</div>', unsafe_allow_html=True)
 
 gallery = st.session_state.gallery
 if gallery:
@@ -263,6 +459,6 @@ if gallery:
             )
             st.markdown('</div>', unsafe_allow_html=True)
 else:
-    st.info("Your gallery is waiting for its first artwork. Apply a filter above and your creation will appear here.")
+    st.info("Your gallery is waiting for its first artwork.")
 
 st.markdown('<div class="neon-rule"></div><div class="footer">CARTOON ME! · DIGITAL ART LAB · MADE TO CREATE</div>', unsafe_allow_html=True)
