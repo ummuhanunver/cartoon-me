@@ -400,7 +400,7 @@ if apply_clicked and image_array is not None:
             # Save a separate copy in this session's gallery
             gallery_item = {
                 "id": str(uuid.uuid4()),
-                "name": uploaded.name.rsplit(".", 1)[0],
+                "name": "My Artwork",
                 "filter": selected,
                 "created": datetime.now().strftime("%d %b %Y, %H:%M"),
                 "image": result.copy(),
@@ -446,13 +446,13 @@ if gallery:
         with gallery_cols[index % 3]:
             st.markdown('<div class="gallery-card">', unsafe_allow_html=True)
             st.image(item["image"], use_container_width=True)
-            st.markdown(f'<div class="gallery-title">{html.escape(item["name"])} · {html.escape(item["filter"])}</div><div class="gallery-meta">{html.escape(item["created"])}</div>', unsafe_allow_html=True)
+            st.markdown(f'<div class="gallery-title">{html.escape(item["filter"])}</div><div class="gallery-meta">{html.escape(item["created"])}</div>', unsafe_allow_html=True)
             download_buffer = io.BytesIO()
             Image.fromarray(item["image"]).save(download_buffer, format="PNG")
             st.download_button(
                 "↓ Download",
                 data=download_buffer.getvalue(),
-                file_name=f"{item['name']}_{item['filter'].lower().replace(' ', '_')}.png",
+                file_name=f"cartoon_me_{item['filter'].lower().replace(' ', '_')}_{item['id'][:8]}.png",
                 mime="image/png",
                 key=f"gallery_download_{item['id']}",
                 use_container_width=True,
