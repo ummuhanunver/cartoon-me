@@ -15,27 +15,64 @@ def _validate_image(image: np.ndarray) -> np.ndarray:
     return np.ascontiguousarray(np.clip(image, 0, 255), dtype=np.uint8)
 
 
-def _boost_vibrancy(image: np.ndarray, strength: float) -> np.ndarray:
-    """Boost saturation and contrast in HSV space for vivid Pop Art colors."""
-    hsv = cv2.cvtColor(image, cv2.COLOR_RGB2HSV).astype(np.float32)
-    sat_scale = 1.0 + 1.35 * strength
-    hsv[:, :, 1] = np.clip(hsv[:, :, 1] * sat_scale, 0, 255)
 
-    # Stretch value channel contrast around midpoint 127.5
-    contrast = 1.0 + 0.45 * strength
-    hsv[:, :, 2] = np.clip((hsv[:, :, 2] - 127.5) * contrast + 127.5, 0, 255)
+def _boost_vibrancy(image: np.ndarray, strength: float) -> np.ndarray:
+    """Apply a vivid Pop Art color palette while preserving tonal detail."""
+    hsv = cv2.cvtColor(image, cv2.COLOR_RGB2HSV).astype(np.float32)
+
+    hue = hsv[:, :, 0]
+    saturation = hsv[:, :, 1]
+    value = hsv[:, :, 2]
+
+    # Shift existing hues toward a coordinated Pop Art palette.
+    # OpenCV hue range: 0-179.
+    source_hues = np.array([0, 15, 35, 65, 90, 115, 145, 170], dtype=np.float32)
+    target_hues = np.array([170, 15, 28, 45, 95, 105, 135, 170], dtype=np.float32)
+
+    mapped_hue = np.interp(hue, source_hues, target_hues)
+
+    # Blend gently to avoid harsh color patches.
+    blend = 0.55 * strength
+    hsv[:, :, 0] = (
+        hue * (1.0 - blend) + mapped_hue * blend
+    ) % 180
+
+    # Increase saturation without forcing every pixel to maximum color.
+    hsv[:, :, 1] = np.clip(
+        saturation * (1.0 + 0.55 * strength),
+        0,
+        255
+    )
+
+    # Preserve highlights and shadows.
+    hsv[:, :, 2] = np.clip(
+        value * (1.0 + 0.08 * strength),
+        0,
+        255
+    )
 
     return cv2.cvtColor(hsv.astype(np.uint8), cv2.COLOR_HSV2RGB)
 
 
-def _quantize_colors(image: np.ndarray, num_colors: int) -> np.ndarray:
-    """Reduce image colors using deterministic k-means clustering."""
+def _quantize_colors(image: np.ndarray, num_colors: int = 6) -> np.ndarray:
+    """Map image regions to a fixed Pop Art color palette."""
     h, w, _ = image.shape
     num_pixels = h * w
-    k = min(max(2, num_colors), num_pixels)
+    k = min(max(1, num_colors), num_pixels)
 
-    # Fit k-means on a downsampled image for speed on high-resolution inputs
+    # Fixed Pop Art palette (RGB).
+    palette = np.array([
+        [255, 220, 0],    # Yellow
+        [220, 35, 45],    # Red
+        [25, 65, 200],    # Blue
+        [245, 115, 25],   # Orange
+        [35, 175, 85],    # Green
+        [135, 55, 175],   # Purple
+    ], dtype=np.uint8)
+
+    # Downsample for faster clustering.
     max_sample_dim = 256
+
     if max(h, w) > max_sample_dim:
         scale = max_sample_dim / float(max(h, w))
         sample_img = cv2.resize(
@@ -47,8 +84,15 @@ def _quantize_colors(image: np.ndarray, num_colors: int) -> np.ndarray:
         sample_img = image
 
     sample_pixels = sample_img.reshape(-1, 3).astype(np.float32)
-    criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 15, 1.0)
+
+    criteria = (
+        cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER,
+        20,
+        1.0
+    )
+
     cv2.setRNGSeed(42)
+
     _, _, centers = cv2.kmeans(
         sample_pixels,
         k,
@@ -58,23 +102,53 @@ def _quantize_colors(image: np.ndarray, num_colors: int) -> np.ndarray:
         cv2.KMEANS_PP_CENTERS,
     )
 
-    # Assign every pixel in the full image to its nearest centroid in chunks
+    # Sort image regions by brightness.
+    luminance = (
+        0.299 * centers[:, 0]
+        + 0.587 * centers[:, 1]
+        + 0.114 * centers[:, 2]
+    )
+    region_order = np.argsort(luminance)
+
+    # Sort palette colors by brightness.
+    palette_luminance = (
+        0.299 * palette[:, 0]
+        + 0.587 * palette[:, 1]
+        + 0.114 * palette[:, 2]
+    )
+    palette_order = np.argsort(palette_luminance)
+
+    # Assign fixed palette colors to image regions.
+    region_colors = np.empty((k, 3), dtype=np.uint8)
+
+    for i, region_index in enumerate(region_order):
+        region_colors[region_index] = palette[palette_order[i]]
+
+    # Map every pixel to its nearest cluster.
     flat_pixels = image.reshape(-1, 3).astype(np.float32)
-    quantized = np.empty_like(flat_pixels, dtype=np.uint8)
-    centers_u8 = np.clip(centers, 0, 255).astype(np.uint8)
+    quantized = np.empty((num_pixels, 3), dtype=np.uint8)
 
     chunk_size = 100_000
+
     for start in range(0, num_pixels, chunk_size):
         end = min(start + chunk_size, num_pixels)
-        diff = flat_pixels[start:end, None, :] - centers[None, :, :]
-        labels = np.argmin(np.sum(diff * diff, axis=2), axis=1)
-        quantized[start:end] = centers_u8[labels]
+
+        diff = (
+            flat_pixels[start:end, None, :]
+            - centers[None, :, :]
+        )
+
+        labels = np.argmin(
+            np.sum(diff * diff, axis=2),
+            axis=1
+        )
+
+        quantized[start:end] = region_colors[labels]
 
     return quantized.reshape(h, w, 3)
 
 
 def _extract_edge_mask(image: np.ndarray, strength: float) -> np.ndarray:
-    """Extract bold dark outlines using adaptive thresholding."""
     gray = cv2.cvtColor(image, cv2.COLOR_RGB2GRAY)
     blurred = cv2.medianBlur(gray, 5)
     block_size = 9
@@ -91,18 +165,6 @@ def _extract_edge_mask(image: np.ndarray, strength: float) -> np.ndarray:
 
 
 def apply_pop_art(image: np.ndarray, intensity: int = 50) -> np.ndarray:
-    """Apply a Pop Art filter to an RGB NumPy image.
-
-    Combines edge-preserving smoothing, HSV vibrancy/contrast boost,
-    k-means color quantization, and bold dark outlines.
-
-    Args:
-        image: Input RGB image as a NumPy array of shape (H, W, 3) and dtype uint8.
-        intensity: Filter strength in [0, 100]. 0 returns an unmodified copy.
-
-    Returns:
-        Processed RGB image as a NumPy array of shape (H, W, 3) and dtype uint8.
-    """
     src = _validate_image(image)
     clamped_intensity = float(np.clip(intensity, 0, 100))
 
@@ -118,8 +180,7 @@ def apply_pop_art(image: np.ndarray, intensity: int = 50) -> np.ndarray:
     vibrant = _boost_vibrancy(smoothed, strength)
 
     # 3. Quantize colors (fewer, bolder color blocks at higher intensity)
-    num_colors = max(3, int(round(10 - 6 * strength)))
-    quantized = _quantize_colors(vibrant, num_colors=num_colors)
+    quantized = _quantize_colors(vibrant, num_colors=6)
 
     # 4. Overlay dark comic-style outlines
     edge_mask = _extract_edge_mask(src, strength)

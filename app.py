@@ -9,12 +9,6 @@ import uuid
 from datetime import datetime
 from textwrap import dedent
 
-st.set_page_config(
-    page_title="Cartoon Me! | Digital Art Lab",
-    page_icon="🎨",
-    layout="wide",
-    initial_sidebar_state="collapsed",
-)
 
 FILTERS = {
     "Cartoon": ("filters.cartoon", "apply_cartoon", "🎨", "ILLUSTRATION", "Turn your photo into a bold cartoon illustration."),
