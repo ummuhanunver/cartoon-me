@@ -3,106 +3,127 @@ import numpy as np
 
 
 def apply_cartoon(image, intensity=50):
-    """Convert an RGB uint8 image into a comic-style cartoon."""
 
     original = image.copy()
-    strength = float(np.clip(intensity, 0, 100)) / 100.0
+    strength = np.clip(intensity, 0, 100) / 100.0
 
     if strength == 0:
         return original
 
     h, w = original.shape[:2]
-    scale = min(1.0, 1000 / max(h, w))
 
-    if scale < 1:
-        working = cv2.resize(
-            original,
-            (max(1, round(w * scale)),
-             max(1, round(h * scale))),
-            interpolation=cv2.INTER_AREA
-        )
-    else:
-        working = original
+    scale = min(1.0, 900 / max(h, w))
 
-    # 1. Bilateral Filtering
-    smooth = working.copy()
+    working = cv2.resize(
+        original,
+        (max(1, round(w * scale)),
+         max(1, round(h * scale))),
+        interpolation=cv2.INTER_AREA
+    )
 
-    for _ in range(3):
-        smooth = cv2.bilateralFilter(
-            smooth, 9, 80, 80
-        )
+    smooth = cv2.bilateralFilter(
+        working, 9, 65, 65
+    )
 
-    # 2. Color and Contrast Enhancement
     hsv = cv2.cvtColor(
         smooth, cv2.COLOR_RGB2HSV
     ).astype(np.float32)
 
-    hsv[:, :, 1] *= 1.35
+    hsv[:, :, 1] *= 1.55
 
     hsv[:, :, 2] = (
-        hsv[:, :, 2] - 128
-    ) * 1.18 + 128
+        hsv[:, :, 2] - 127.5
+    ) * 1.12 + 127.5
 
-    vivid = cv2.cvtColor(
+    vibrant = cv2.cvtColor(
         np.clip(hsv, 0, 255).astype(np.uint8),
         cv2.COLOR_HSV2RGB
     )
 
-    # 3. Color Quantization
-    lab = cv2.cvtColor(
-        vivid, cv2.COLOR_RGB2LAB
-    ).astype(np.float32)
+    # K-means sampling
+    vh, vw = vibrant.shape[:2]
+    scale = min(1.0, 256 / max(vh, vw))
 
-    lab[:, :, 0] = np.round(
-        lab[:, :, 0] / 32
-    ) * 32
-
-    lab[:, :, 1:] = np.round(
-        (lab[:, :, 1:] - 128) / 16
-    ) * 16 + 128
-
-    colors = cv2.cvtColor(
-        np.clip(lab, 0, 255).astype(np.uint8),
-        cv2.COLOR_LAB2RGB
+    sample = cv2.resize(
+        vibrant,
+        (max(1, round(vw * scale)),
+         max(1, round(vh * scale))),
+        interpolation=cv2.INTER_AREA
     )
 
-    # 4. Edge Detection
+    samples = sample.reshape(-1, 3).astype(np.float32)
+
+    k = min(
+        max(8, round(18 - 10 * strength)),
+        len(samples)
+    )
+
+    if k == 1:
+        colors = vibrant.copy()
+
+    else:
+        criteria = (
+            cv2.TERM_CRITERIA_EPS +
+            cv2.TERM_CRITERIA_MAX_ITER,
+            20,
+            1.0
+        )
+
+        cv2.setRNGSeed(42)
+
+        _, _, centers = cv2.kmeans(
+            samples, k, None, criteria,
+            2, cv2.KMEANS_PP_CENTERS
+        )
+
+        pixels = vibrant.reshape(-1, 3).astype(np.float32)
+        output = np.empty_like(pixels, dtype=np.uint8)
+
+        for start in range(0, len(pixels), 50000):
+
+            end = min(start + 50000, len(pixels))
+            chunk = pixels[start:end]
+
+            distances = np.sum(
+                (chunk[:, None, :] -
+                 centers[None, :, :]) ** 2,
+                axis=2
+            )
+
+            labels = np.argmin(distances, axis=1)
+
+            output[start:end] = np.clip(
+                centers[labels], 0, 255
+            ).astype(np.uint8)
+
+        colors = output.reshape(vibrant.shape)
+
+    # Cartoon outlines
     gray = cv2.cvtColor(
-        smooth, cv2.COLOR_RGB2GRAY
+        working, cv2.COLOR_RGB2GRAY
     )
 
-    gray = cv2.GaussianBlur(gray, (3, 3), 0)
+    gray = cv2.medianBlur(gray, 5)
 
-    edges = cv2.Canny(gray, 30, 80)
-
-    # 5. Morphological Dilation
-    if min(gray.shape) >= 64:
-        kernel = cv2.getStructuringElement(
-            cv2.MORPH_CROSS, (3, 3)
-        )
-
-        edges = cv2.dilate(edges, kernel)
-
-    # 6. Combine Colors and Black Outlines
-    comic = colors.copy()
-
-    comic[edges > 0] = (12, 12, 16)
-
-    # Restore Original Image Size
-    if scale < 1:
-        comic = cv2.resize(
-            comic,
-            (w, h),
-            interpolation=cv2.INTER_LINEAR
-        )
-
-    # 7. Intensity Control
-    result = cv2.addWeighted(
-        original,
-        1 - strength,
-        comic,
-        strength,
-        0
+    edges = cv2.adaptiveThreshold(
+        gray, 255,
+        cv2.ADAPTIVE_THRESH_MEAN_C,
+        cv2.THRESH_BINARY_INV,
+        9, 4
     )
 
-    return result
+    cartoon = colors.copy()
+
+    cartoon[edges > 0] = (
+        cartoon[edges > 0] * 0.15
+    ).astype(np.uint8)
+
+    cartoon = cv2.resize(
+        cartoon, (w, h),
+        interpolation=cv2.INTER_LINEAR
+    )
+
+    return cv2.addWeighted(
+        original, 1 - strength,
+        cartoon, strength, 0
+    )
