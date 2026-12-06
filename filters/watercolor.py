@@ -1,14 +1,10 @@
-
 import cv2
 import numpy as np
 
-MAX_RESOLUTION = 800
-COLOR_LEVELS = 16
-GAMMA = 0.85
+MAX_RESOLUTION = 1000
 
 
 def _validate_image(image):
-    """Accept a non-empty RGB uint8 NumPy image."""
     if (not isinstance(image, np.ndarray) or image.ndim != 3
             or image.shape[2] != 3 or image.size == 0
             or image.dtype != np.uint8):
@@ -16,75 +12,77 @@ def _validate_image(image):
     return np.ascontiguousarray(image)
 
 
-def _paint_colors(image):
-    """Create smooth pigment regions and a soft, light palette."""
-    smooth = image
-    for _ in range(3):
-        smooth = cv2.bilateralFilter(smooth, 9, 70, 9)
-    soft = cv2.GaussianBlur(smooth, (0, 0), 1.8)
-    smooth = cv2.addWeighted(smooth, 0.75, soft, 0.25, 0)
-
-    lab = cv2.cvtColor(smooth, cv2.COLOR_RGB2LAB).astype(np.float32)
-    light = lab[:, :, 0] / 255.0
-    levels = COLOR_LEVELS - 1
-    bands = np.round(light * levels) / levels
-    bands = cv2.GaussianBlur(bands, (0, 0), 0.8)
-    light = 0.40 * light + 0.60 * bands
-    lab[:, :, 0] = 255.0 * np.power(np.clip(light, 0, 1), GAMMA)
-    lab[:, :, 1:] = 128.0 + 0.96 * (lab[:, :, 1:] - 128.0)
-    rgb = cv2.cvtColor(np.clip(np.rint(lab), 0, 255).astype(np.uint8),
-                       cv2.COLOR_LAB2RGB)
-    return rgb.astype(np.float32) / 255.0
+def _neon_palette(h, w):
+    """Spatial color gradient, from electric cyan to violet to hot pink."""
+    x = np.linspace(0, 1, w, dtype=np.float32)[None, :]
+    y = np.linspace(0, 1, h, dtype=np.float32)[:, None]
+    t = 0.82 * x + 0.18 * y
+    stops = np.array([0, 0.48, 1], dtype=np.float32)
+    colors = np.array([[0.02, 0.95, 1.0], [0.43, 0.23, 1.0],
+                       [1.0, 0.045, 0.60]], dtype=np.float32)
+    return np.stack([np.interp(t, stops, colors[:, c]) for c in range(3)],
+                    axis=-1).astype(np.float32)
 
 
-def _paper_and_pigment(colors):
-    """Add soft pigment pooling and deterministic procedural paper grain."""
-    gray = cv2.cvtColor(colors, cv2.COLOR_RGB2GRAY)
-    narrow = cv2.GaussianBlur(gray, (0, 0), 0.8)
-    wide = cv2.GaussianBlur(gray, (0, 0), 2.5)
-    pooling = np.clip((wide - narrow) * 2.0, 0.0, 0.16)
-
-    rng = np.random.default_rng(42)
-    grain = rng.standard_normal(gray.shape).astype(np.float32)
-    fine = cv2.GaussianBlur(grain, (0, 0), 0.5)
-    coarse = cv2.GaussianBlur(grain, (0, 0), 3.0)
-    fine = np.clip(fine / max(float(fine.std()), 1e-6), -2, 2)
-    coarse = np.clip(coarse / max(float(coarse.std()), 1e-6), -2, 2)
-    # Avoid exaggerated texture on tiny or one-dimensional images.
-    if min(gray.shape) < 8:
-        fine = np.zeros_like(gray)
-        coarse = np.zeros_like(gray)
-
-    # White paper shows through; pigment collects unevenly on its surface.
-    density = 0.92 * (1.0 - colors)
-    density *= (1.0 + 0.04 * fine + 0.06 * coarse)[:, :, None]
-    painted = 1.0 - density - pooling[:, :, None] * (1.0 - gray[:, :, None])
-    return np.clip(np.rint(painted * 255.0), 0, 255).astype(np.uint8)
+def _edge_map(rgb):
+    """Extract clean contours using adaptive Canny thresholds."""
+    smooth = cv2.bilateralFilter(rgb, 7, 45, 7)
+    gray = cv2.cvtColor(smooth, cv2.COLOR_RGB2GRAY)
+    gray = cv2.GaussianBlur(gray, (5, 5), 1.05)
+    dx = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
+    dy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
+    magnitude = cv2.magnitude(dx, dy)
+    high = float(np.clip(np.percentile(magnitude, 88), 40, 180))
+    edges = cv2.Canny(gray, 0.43 * high, high, L2gradient=True)
+    # Reject isolated specks, but preserve continuous contours.
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(edges, connectivity=8)
+    keep = stats[:, cv2.CC_STAT_AREA] >= max(3, round(max(gray.shape) / 180))
+    keep[0] = False
+    return keep[labels].astype(np.float32)
 
 
-def apply_watercolor(image, intensity=50):
-    """Return an RGB uint8 watercolor image of the original dimensions."""
+def _render_neon(rgb):
+    h, w = rgb.shape[:2]
+    palette = _neon_palette(h, w)
+    base = rgb.astype(np.float32) / 255.0
+    gray = cv2.cvtColor(base, cv2.COLOR_RGB2GRAY)
+    # A dim, tinted version of the scene preserves recognizability.
+    tone = np.power(gray, 1.25)[..., None]
+    dark = np.array([0.012, 0.009, 0.032], dtype=np.float32)
+    background = dark + 0.12 * tone * palette + 0.13 * base * tone
+
+    edges = _edge_map(rgb)
+    scale = max(0.65, max(h, w) / 650.0)
+    # Narrow bright tube plus two wider halos. These are not random noise.
+    core = cv2.GaussianBlur(edges, (0, 0), 0.60 * scale)
+    near = cv2.GaussianBlur(edges, (0, 0), 2.1 * scale)
+    far = cv2.GaussianBlur(edges, (0, 0), 6.0 * scale)
+    halo = np.clip(2.0 * near + 2.5 * far, 0, 1)[..., None]
+    tube = np.clip(1.8 * core, 0, 1)[..., None]
+    emission = palette * (0.78 * halo + 0.88 * tube) + 0.38 * tube ** 2
+    # Screen blend keeps light additive without hard clipping everywhere.
+    neon = 1.0 - (1.0 - np.clip(background, 0, 1)) * (
+        1.0 - np.clip(emission, 0, 1))
+    return np.clip(np.rint(neon * 255), 0, 255).astype(np.uint8)
+
+
+def apply_neon_glow(image, intensity=50):
+    """Return a same-size RGB uint8 image; 0 = original, 100 = full neon."""
     src = _validate_image(image)
     try:
-        strength = float(intensity)
+        value = float(intensity)
     except (TypeError, ValueError) as error:
         raise ValueError("Intensity must be a finite number.") from error
-    if not np.isfinite(strength):
+    if not np.isfinite(value):
         raise ValueError("Intensity must be a finite number.")
-    alpha = float(np.clip(strength, 0, 100)) / 100.0
+    alpha = float(np.clip(value, 0, 100)) / 100.0
     if alpha == 0:
         return src.copy()
-
     h, w = src.shape[:2]
     scale = min(1.0, MAX_RESOLUTION / max(h, w))
-    if min(h, w) >= 64:
-        scale = min(scale, 0.70)
     size = (max(1, round(w * scale)), max(1, round(h * scale)))
-    work = cv2.resize(src, size, interpolation=cv2.INTER_AREA)
-
-    colors = _paint_colors(work)
-    painting = _paper_and_pigment(colors)
+    work = src if size == (w, h) else cv2.resize(src, size, interpolation=cv2.INTER_AREA)
+    neon = _render_neon(work)
     if size != (w, h):
-        painting = cv2.resize(painting, (w, h), interpolation=cv2.INTER_LINEAR)
-
-    return cv2.addWeighted(src, 1.0 - alpha, painting, alpha, 0)
+        neon = cv2.resize(neon, (w, h), interpolation=cv2.INTER_LINEAR)
+    return cv2.addWeighted(src, 1.0 - alpha, neon, alpha, 0)
