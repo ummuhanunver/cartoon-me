@@ -14,7 +14,7 @@ FILTERS = {
     "Cartoon": ("filters.cartoon", "apply_cartoon", "🎨", "ILLUSTRATION", "Turn your photo into a bold cartoon illustration."),
     "Pencil Sketch": ("filters.sketch", "apply_sketch", "✏️", "DRAWING", "Give your photo a hand-drawn pencil look."),
     "Pixel Art": ("filters.pixel", "apply_pixel", "🧩", "RETRO", "Reimagine your photo with retro pixel blocks."),
-    "Watercolor": ("filters.watercolor", "apply_watercolor", "💧", "PAINT", "Create a soft watercolor painting effect."),
+    "Neon Glow": ("filters.neonglow", "apply_neon_glow", "✨", "GLOW EFFECT", "Add vibrant neon lights and glowing effects to your photo."),
     "Pop Art": ("filters.pop_art", "apply_pop_art", "⭐", "COMIC", "Add bold colors and comic-book energy."),
 }
 
@@ -149,7 +149,7 @@ st.markdown("""
 # Animated five-filter banner, duplicated for seamless loop
 st.markdown('<div class="section-kicker">EXPLORE THE STYLES</div><div class="section-copy"></div>', unsafe_allow_html=True)
 # Each image should be saved in the project's assets folder using these filenames:
-# cartoon.png, sketch.png, pixel_art.png, watercolor.png, pop_art.png
+# cartoon.png, sketch.png, pixel_art.png, neonglow.png, pop_art.png
 from pathlib import Path
 import base64
 
@@ -158,7 +158,7 @@ BANNER_IMAGES = {
     "Cartoon": "cartoon1.png",
     "Pencil Sketch": "sketch.png",
     "Pixel Art": "pixel.png",
-    "Watercolor": "watercolor1.png",
+    "Neon Glow": "neonglow1.png",
     "Pop Art": "pop_art.png",
 }
 
@@ -182,7 +182,7 @@ CARD_IMAGES = {
     "Cartoon": "cartoon_card.png",
     "Pencil Sketch": "sketch_card.jpeg",
     "Pixel Art": "pixel_card.jpeg",
-    "Watercolor": "watercolor_card.jpeg",
+    "Neon Glow": "neonglow_card1.png",
     "Pop Art": "popart_card.jpeg",
 }
 
