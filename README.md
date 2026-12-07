@@ -34,7 +34,7 @@ Users can upload their photos, select a filter, adjust its intensity, preview th
 1. Clone the repository:
 
    ```bash
-   gh repo clone ummuhanunver/cartoon-me
+   git clone https://github.com/ummuhanunver/cartoon-me
    ```
 
 2. Navigate to the project directory:
