@@ -1,13 +1,16 @@
-"""Pixel Art filter: big square pixels and a reduced color palette."""
+"""Pixel Art filter: square pixels and a small color palette."""
 import cv2
 import numpy as np
 
 # at intensity 100 the short side of the image is about this many blocks
-BLOCKS_ON_SHORT_SIDE = 32
+BLOCKS_ON_SHORT_SIDE = 90
 
-# color levels per channel at the lowest / highest intensity
-MAX_COLOR_LEVELS = 64
-MIN_COLOR_LEVELS = 4
+# palette size at the lowest / highest intensity
+MAX_COLORS = 64
+MIN_COLORS = 24
+
+# below this strength the result is mixed with the original photo
+BLEND_UNTIL = 0.25
 
 
 def _check_image(image):
@@ -39,17 +42,40 @@ def _block_size(height, width, strength):
     return max(1, round(1 + strength * (max_block - 1)))
 
 
-def _color_levels(strength):
-    """Levels per channel: 64 at low intensity, down to 4 at full intensity."""
-    ratio = MIN_COLOR_LEVELS / MAX_COLOR_LEVELS
-    return max(MIN_COLOR_LEVELS, round(MAX_COLOR_LEVELS * ratio ** strength))
+def _palette_size(strength):
+    """Number of colors: 64 at low intensity, down to 24 at full intensity."""
+    return round(MAX_COLORS * (MIN_COLORS / MAX_COLORS) ** strength)
 
 
-def _quantize(image, levels):
-    """Round every channel to one of `levels` evenly spaced values (0..255)."""
-    step = 255.0 / (levels - 1)
-    result = np.round(image.astype(np.float32) / step) * step
-    return np.clip(np.round(result), 0, 255).astype(np.uint8)
+def _reduce_colors(image, num_colors):
+    """Repaint the image with its own most common colors (k-means palette)."""
+    height, width = image.shape[:2]
+
+    # find the palette on a small copy, k-means is slow on many pixels
+    scale = min(1.0, 128 / max(height, width))
+    sample = cv2.resize(image, (max(1, round(width * scale)),
+                                max(1, round(height * scale))),
+                        interpolation=cv2.INTER_AREA)
+    samples = sample.reshape(-1, 3).astype(np.float32)
+
+    k = min(num_colors, len(samples))
+    if k < 2:
+        return image
+
+    criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 15, 1.0)
+    cv2.setRNGSeed(42)  # same photo, same result
+    _, _, palette = cv2.kmeans(samples, k, None, criteria, 2,
+                               cv2.KMEANS_PP_CENTERS)
+
+    # give every pixel the closest palette color, in chunks to save memory
+    pixels = image.reshape(-1, 3).astype(np.float32)
+    result = np.empty((len(pixels), 3), dtype=np.uint8)
+    colors = np.clip(np.round(palette), 0, 255).astype(np.uint8)
+    for start in range(0, len(pixels), 50000):
+        chunk = pixels[start:start + 50000]
+        distance = ((chunk[:, None, :] - palette[None, :, :]) ** 2).sum(axis=2)
+        result[start:start + 50000] = colors[distance.argmin(axis=1)]
+    return result.reshape(image.shape)
 
 
 def apply_pixel(image, intensity=50):
@@ -67,18 +93,24 @@ def apply_pixel(image, intensity=50):
     if strength == 0:
         return image.copy()
 
-    height, width = image.shape[:2]
+    source = np.ascontiguousarray(image)
+    height, width = source.shape[:2]
     block = _block_size(height, width, strength)
 
     # keep at least 1 pixel per side so tiny images still work
     small_size = (max(1, round(width / block)), max(1, round(height / block)))
 
     # shrink: every block becomes one averaged pixel
-    small = cv2.resize(np.ascontiguousarray(image), small_size,
-                       interpolation=cv2.INTER_AREA)
+    small = cv2.resize(source, small_size, interpolation=cv2.INTER_AREA)
 
     # fewer colors (done on the small image, it is faster and gives the same result)
-    small = _quantize(small, _color_levels(strength))
+    small = _reduce_colors(small, _palette_size(strength))
 
     # enlarge without smoothing so the blocks keep sharp edges
-    return cv2.resize(small, (width, height), interpolation=cv2.INTER_NEAREST)
+    result = cv2.resize(small, (width, height), interpolation=cv2.INTER_NEAREST)
+
+    # fade the effect in at low intensity so it starts close to the original
+    if strength < BLEND_UNTIL:
+        alpha = strength / BLEND_UNTIL
+        result = cv2.addWeighted(source, 1.0 - alpha, result, alpha, 0)
+    return result

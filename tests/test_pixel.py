@@ -90,18 +90,27 @@ def test_full_intensity_changes_image():
 
 
 def test_full_intensity_makes_flat_blocks():
-    # a 256x256 image gets 8x8 blocks at intensity 100
-    result = apply_pixel(make_image(), 100)
-    for top in range(0, 256, 8):
-        for left in range(0, 256, 8):
-            assert count_colors(result[top:top + 8, left:left + 8]) == 1
+    # a 900x900 image gets 10x10 blocks at intensity 100
+    result = apply_pixel(make_image(900, 900), 100)
+    blocks = result.reshape(90, 10, 90, 10, 3)
+    first_pixels = blocks[:, :1, :, :1, :]
+    assert np.all(blocks == first_pixels)
 
 
 def test_full_intensity_reduces_colors():
     image = make_image()
     result = apply_pixel(image, 100)
-    assert count_colors(result) <= 64  # 4 levels per channel
+    assert count_colors(result) <= 24  # palette size at full intensity
     assert count_colors(result) < count_colors(image)
+
+
+def test_palette_uses_colors_of_the_photo():
+    # a two-color image must keep exactly its own two colors
+    image = np.zeros((200, 200, 3), dtype=np.uint8)
+    image[:, :100] = (200, 40, 25)
+    image[:, 100:] = (20, 60, 180)
+    result = apply_pixel(image, 100)
+    assert np.array_equal(result, image)
 
 
 def test_more_intensity_means_fewer_colors():
