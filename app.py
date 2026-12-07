@@ -136,7 +136,7 @@ html,body,[data-testid="stAppViewContainer"]{background:radial-gradient(circle a
 </style>
 """, unsafe_allow_html=True)
 
-# HERO / LANDING
+
 st.markdown("""
 <div class="hero">
   <div class="kicker">✦ YOUR PHOTO. YOUR IMAGINATION. ✦</div>
