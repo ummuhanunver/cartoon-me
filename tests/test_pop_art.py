@@ -76,6 +76,17 @@ def test_small_image_handling():
     assert result.dtype == np.uint8
 
 
+def test_produces_vivid_colors_not_grayscale_sketch():
+    # Even a muted/neutral gradient image should gain strong color channel separation
+    gray_val = np.linspace(20, 235, 100, dtype=np.uint8)[None, :]
+    muted = np.repeat(np.repeat(gray_val[:, :, None], 80, axis=0), 3, axis=2)
+
+    result = apply_pop_art(muted, intensity=100)
+    channel_spread = np.mean(np.ptp(result, axis=2))
+
+    assert channel_spread > 80.0
+
+
 @pytest.mark.parametrize(
     "bad_input",
     [
