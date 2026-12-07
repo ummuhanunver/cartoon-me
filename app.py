@@ -373,7 +373,7 @@ if apply_clicked and image_array is not None:
         module = importlib.import_module(module_name)
         filter_function = getattr(module, function_name)
 
-        with st.spinner("🎨 AI is creating your artwork..."):
+        with st.spinner("Applying your selected filter..."):
             result = filter_function(
                 image_array.copy(),
                 intensity=intensity,
