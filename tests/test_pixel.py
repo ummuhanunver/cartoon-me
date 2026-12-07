@@ -64,8 +64,9 @@ def test_red_stays_red():
     image = np.zeros((64, 64, 3), dtype=np.uint8)
     image[:, :, 0] = 255
     result = apply_pixel(image, 100)
-    assert np.all(result[:, :, 0] == 255)
-    assert np.all(result[:, :, 1:] == 0)
+    # the palette goes through LAB and back, so allow a tiny rounding error
+    assert np.all(result[:, :, 0] >= 250)
+    assert np.all(result[:, :, 1:] <= 5)
 
 
 # --- intensity 0 ---
@@ -100,17 +101,52 @@ def test_full_intensity_makes_flat_blocks():
 def test_full_intensity_reduces_colors():
     image = make_image()
     result = apply_pixel(image, 100)
-    assert count_colors(result) <= 24  # palette size at full intensity
+    # 16 palette colors, each one can also appear darkened in an outline
+    assert count_colors(result) <= 32
     assert count_colors(result) < count_colors(image)
 
 
-def test_palette_uses_colors_of_the_photo():
-    # a two-color image must keep exactly its own two colors
+def make_two_color_image():
     image = np.zeros((200, 200, 3), dtype=np.uint8)
-    image[:, :100] = (200, 40, 25)
+    image[:, :100] = (240, 230, 200)
     image[:, 100:] = (20, 60, 180)
-    result = apply_pixel(image, 100)
-    assert np.array_equal(result, image)
+    return image
+
+
+def test_flat_areas_stay_flat():
+    # away from the border each half is still one single color
+    result = apply_pixel(make_two_color_image(), 100)
+    assert count_colors(result[:, :90]) == 1
+    assert count_colors(result[:, 110:]) == 1
+    assert not np.array_equal(result[0, 0], result[0, 199])
+
+
+def test_outline_between_two_colors():
+    result = apply_pixel(make_two_color_image(), 100).astype(np.int16)
+    darkest = result[:, 90:110].sum(axis=2).min(axis=1)
+    # every row has a pixel near the border that is darker than both halves
+    assert np.all(darkest < result[0, 0].sum())
+    assert np.all(darkest < result[0, 199].sum())
+
+
+def test_outline_is_thin():
+    result = apply_pixel(make_two_color_image(), 100).astype(np.int16)
+    brightness = result.sum(axis=2)
+    line = brightness < min(brightness[0, 0], brightness[0, 199])
+    # one block is 3 pixels here, so the line is only a few pixels wide
+    assert line.sum(axis=1).max() <= 4
+
+
+def test_flat_image_gets_no_outline():
+    image = np.full((120, 160, 3), (90, 140, 60), dtype=np.uint8)
+    assert count_colors(apply_pixel(image, 100)) == 1
+
+
+def test_colors_get_more_vivid():
+    image = np.full((120, 160, 3), (150, 110, 90), dtype=np.uint8)
+    result = apply_pixel(image, 100)[0, 0].astype(int)
+    before = int(image[0, 0].max()) - int(image[0, 0].min())
+    assert result.max() - result.min() > before
 
 
 def test_more_intensity_means_fewer_colors():

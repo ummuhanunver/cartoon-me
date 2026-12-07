@@ -1,4 +1,4 @@
-"""Pixel Art filter: square pixels and a small color palette."""
+"""Pixel Art filter: square pixels, a small vivid palette and dark outlines."""
 import cv2
 import numpy as np
 
@@ -7,10 +7,24 @@ BLOCKS_ON_SHORT_SIDE = 90
 
 # palette size at the lowest / highest intensity
 MAX_COLORS = 64
-MIN_COLORS = 24
+MIN_COLORS = 16
 
 # below this strength the result is mixed with the original photo
-BLEND_UNTIL = 0.25
+BLEND_UNTIL = 0.4
+
+# biggest block is never smaller than this, so small photos get pixels too
+MIN_MAX_BLOCK = 3
+
+# how much the color saturation grows at full intensity (0.8 = +80%)
+SATURATION_BOOST = 0.8
+
+# outlines: Canny thresholds and how dark the lines are at full intensity
+EDGE_LOW = 200
+EDGE_HIGH = 400
+OUTLINE_DARKNESS = 0.15
+
+# outline pieces shorter than this many pixels are dropped
+MIN_OUTLINE_LENGTH = 8
 
 
 def _check_image(image):
@@ -37,45 +51,95 @@ def _get_strength(intensity):
 
 def _block_size(height, width, strength):
     """Side length of one big pixel, from 1 up to a size-dependent maximum."""
-    # at least 2, otherwise small images would not change at all
-    max_block = max(2, round(min(height, width) / BLOCKS_ON_SHORT_SIDE))
+    max_block = max(MIN_MAX_BLOCK, round(min(height, width) / BLOCKS_ON_SHORT_SIDE))
     return max(1, round(1 + strength * (max_block - 1)))
 
 
 def _palette_size(strength):
-    """Number of colors: 64 at low intensity, down to 24 at full intensity."""
+    """Number of colors: 64 at low intensity, down to 16 at full intensity."""
     return round(MAX_COLORS * (MIN_COLORS / MAX_COLORS) ** strength)
 
 
+def _remove_single_pixels(labels):
+    """Give a pixel that matches none of its 8 neighbors its left neighbor's color."""
+    height, width = labels.shape
+    padded = np.pad(labels, 1, mode="edge")
+    alone = np.ones((height, width), dtype=bool)
+    for dy in range(3):
+        for dx in range(3):
+            if (dy, dx) != (1, 1):
+                alone &= padded[dy:dy + height, dx:dx + width] != labels
+    cleaned = labels.copy()
+    cleaned[alone] = padded[1:1 + height, 0:width][alone]
+    return cleaned
+
+
 def _reduce_colors(image, num_colors):
-    """Repaint the image with its own most common colors (k-means palette)."""
+    """Repaint the image with its own main colors (k-means palette).
+
+    The colors are compared in LAB space, which is closer to how we see
+    color differences.
+    """
     height, width = image.shape[:2]
+    lab = cv2.cvtColor(image, cv2.COLOR_RGB2LAB).astype(np.float32)
 
     # find the palette on a small copy, k-means is slow on many pixels
     scale = min(1.0, 128 / max(height, width))
-    sample = cv2.resize(image, (max(1, round(width * scale)),
-                                max(1, round(height * scale))),
+    sample = cv2.resize(lab, (max(1, round(width * scale)),
+                              max(1, round(height * scale))),
                         interpolation=cv2.INTER_AREA)
-    samples = sample.reshape(-1, 3).astype(np.float32)
+    samples = sample.reshape(-1, 3)
 
     k = min(num_colors, len(samples))
     if k < 2:
         return image
 
-    criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 15, 1.0)
+    criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 20, 0.5)
     cv2.setRNGSeed(42)  # same photo, same result
-    _, _, palette = cv2.kmeans(samples, k, None, criteria, 2,
+    _, _, palette = cv2.kmeans(samples, k, None, criteria, 3,
                                cv2.KMEANS_PP_CENTERS)
 
     # give every pixel the closest palette color, in chunks to save memory
-    pixels = image.reshape(-1, 3).astype(np.float32)
-    result = np.empty((len(pixels), 3), dtype=np.uint8)
-    colors = np.clip(np.round(palette), 0, 255).astype(np.uint8)
+    pixels = lab.reshape(-1, 3)
+    labels = np.empty(len(pixels), dtype=np.int32)
     for start in range(0, len(pixels), 50000):
         chunk = pixels[start:start + 50000]
         distance = ((chunk[:, None, :] - palette[None, :, :]) ** 2).sum(axis=2)
-        result[start:start + 50000] = colors[distance.argmin(axis=1)]
-    return result.reshape(image.shape)
+        labels[start:start + 50000] = distance.argmin(axis=1)
+    labels = _remove_single_pixels(labels.reshape(height, width))
+
+    colors = np.clip(np.round(palette), 0, 255).astype(np.uint8)
+    colors = cv2.cvtColor(colors.reshape(1, -1, 3), cv2.COLOR_LAB2RGB)[0]
+    return colors[labels]
+
+
+def _flatten_and_brighten(small, strength):
+    """Smooth small textures away and make the colors more vivid."""
+    # bilateral filter twice: flat areas get cleaner, edges stay sharp
+    smooth = small
+    for _ in range(2):
+        smooth = cv2.bilateralFilter(smooth, 5, 45, 3)
+    # low intensity keeps more of the real texture
+    smooth = cv2.addWeighted(small, 1 - strength, smooth, strength, 0)
+    smooth = smooth.astype(np.float32)
+
+    # push every color away from its own gray value = more saturation
+    gray = smooth.mean(axis=2, keepdims=True)
+    vivid = gray + (smooth - gray) * (1 + SATURATION_BOOST * strength)
+    return np.clip(np.round(vivid), 0, 255).astype(np.uint8)
+
+
+def _find_outlines(small):
+    """Mask of the pixels that lie on a strong edge between two shapes."""
+    gray = cv2.cvtColor(small, cv2.COLOR_RGB2GRAY)
+    gray = cv2.medianBlur(gray, 3)  # ignore single noisy pixels
+    edges = (cv2.Canny(gray, EDGE_LOW, EDGE_HIGH) > 0).astype(np.uint8)
+
+    # keep only the longer lines, short pieces look like noise
+    count, pieces, stats, _ = cv2.connectedComponentsWithStats(edges, connectivity=8)
+    long_pieces = [i for i in range(1, count)
+                   if stats[i, cv2.CC_STAT_AREA] >= MIN_OUTLINE_LENGTH]
+    return np.isin(pieces, long_pieces)
 
 
 def apply_pixel(image, intensity=50):
@@ -84,7 +148,8 @@ def apply_pixel(image, intensity=50):
     image: NumPy array, HxWx3, uint8, RGB. It is not modified.
     intensity: 0 (original photo) to 100 (strongest effect). Values outside
         this range are clamped. Higher values give bigger pixels and fewer
-        colors.
+        colors. Colors get more vivid and edges between shapes get a thin
+        dark outline.
 
     Raises ValueError for an invalid image or a non-numeric intensity.
     """
@@ -103,8 +168,18 @@ def apply_pixel(image, intensity=50):
     # shrink: every block becomes one averaged pixel
     small = cv2.resize(source, small_size, interpolation=cv2.INTER_AREA)
 
+    # cleaner areas and stronger colors, like in game graphics
+    small = _flatten_and_brighten(small, strength)
+
+    # edges are searched before the colors are reduced
+    outlines = _find_outlines(small)
+
     # fewer colors (done on the small image, it is faster and gives the same result)
     small = _reduce_colors(small, _palette_size(strength))
+
+    # dark outlines, one block wide; they get stronger with the intensity
+    darkness = 1 - (1 - OUTLINE_DARKNESS) * strength
+    small[outlines] = (small[outlines] * darkness).astype(np.uint8)
 
     # enlarge without smoothing so the blocks keep sharp edges
     result = cv2.resize(small, (width, height), interpolation=cv2.INTER_NEAREST)
