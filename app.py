@@ -146,10 +146,8 @@ st.markdown("""
 </div>
 """, unsafe_allow_html=True)
 
-# Animated five-filter banner, duplicated for seamless loop
 st.markdown('<div class="section-kicker">EXPLORE THE STYLES</div><div class="section-copy"></div>', unsafe_allow_html=True)
-# Each image should be saved in the project's assets folder using these filenames:
-# cartoon.png, sketch.png, pixel_art.png, neonglow.png, pop_art.png
+
 from pathlib import Path
 import base64
 
@@ -177,7 +175,6 @@ st.markdown(f'<div class="marquee-shell"><div class="marquee-track">{banner_item
 
 st.markdown('<div class="neon-rule"></div><div id="studio"></div><div class="section-kicker">01 / CREATE YOUR ARTWORK</div><div class="section-title">The Filter Studio</div>', unsafe_allow_html=True)
 
-# FILTER SELECTOR
 CARD_IMAGES = {
     "Cartoon": "cartoon_card.png",
     "Pencil Sketch": "sketch_card.jpeg",
@@ -391,7 +388,6 @@ if apply_clicked and image_array is not None:
             st.session_state.processed_image = result
             st.session_state.processed_filter = selected
 
-            # Save a separate copy in this session's gallery
             gallery_item = {
                 "id": str(uuid.uuid4()),
                 "name": "My Artwork",
@@ -411,7 +407,6 @@ if apply_clicked and image_array is not None:
     except Exception as error:
         st.error(f"An error occurred while applying the filter: {error}")
 
-# Download currently displayed result
 if st.session_state.processed_image is not None and st.session_state.processed_filter == selected:
     current_buffer = io.BytesIO()
     Image.fromarray(st.session_state.processed_image).save(current_buffer, format="PNG")
@@ -422,7 +417,6 @@ if st.session_state.processed_image is not None and st.session_state.processed_f
         mime="image/png",
     )
 
-# GALLERY
 st.markdown('<div class="neon-rule"></div><div class="section-kicker">02 / YOUR CREATIONS</div><div class="section-title">Gallery</div><div class="section-copy">Every artwork you create is collected here.</div>', unsafe_allow_html=True)
 
 gallery = st.session_state.gallery
