@@ -23,7 +23,6 @@ from utils.image_utils import (
     compute_image_hash,
     decode_uploaded_image,
     encode_image_bytes,
-    make_interactive_compare_html,
     make_preview_copy,
 )
 from utils.result_tray import (
@@ -105,6 +104,8 @@ def _init_session_state() -> None:
         st.session_state.decoded_images = {}
     if "preview_cache" not in st.session_state:
         st.session_state.preview_cache = {}
+    if "last_applied_result" not in st.session_state:
+        st.session_state.last_applied_result = None
     if "fullres_cache" not in st.session_state:
         st.session_state.fullres_cache = {}
     if "confirm_clear_pinned" not in st.session_state:
@@ -172,6 +173,8 @@ def _clear_mix_callback(filter_name: str) -> None:
 
 
 def _mix_effect_callback() -> None:
+    # Mark this interaction so the selected random mix is rendered on this rerun.
+    st.session_state["_mix_effect_clicked"] = True
     names = list(FILTERS.keys())
     if len(names) < 2:
         return
@@ -216,6 +219,38 @@ def _mix_effect_callback() -> None:
     _sync_widget_mix_for(primary, mix_cfg)
 
 
+def _encode_download_image(image, fmt: str, quality: int = 92) -> bytes:
+    """Encode a PIL image or NumPy array into a real downloadable image file."""
+    import io
+    import numpy as np
+
+    if isinstance(image, Image.Image):
+        output_image = image.copy()
+    else:
+        arr = np.asarray(image)
+        if arr.dtype != np.uint8:
+            if np.issubdtype(arr.dtype, np.floating) and arr.size and float(np.nanmax(arr)) <= 1.0:
+                arr = arr * 255.0
+            arr = np.nan_to_num(arr, nan=0.0, posinf=255.0, neginf=0.0)
+            arr = np.clip(arr, 0, 255).astype(np.uint8)
+        output_image = Image.fromarray(arr)
+
+    fmt = fmt.upper()
+    if fmt in {"JPG", "JPEG"}:
+        output_image = output_image.convert("RGB")
+        save_format = "JPEG"
+    else:
+        save_format = "PNG"
+
+    buffer = io.BytesIO()
+    save_options = {"quality": int(quality), "optimize": True} if save_format == "JPEG" else {"optimize": True}
+    output_image.save(buffer, format=save_format, **save_options)
+    data = buffer.getvalue()
+    if not data:
+        raise ValueError("The image encoder returned an empty file.")
+    return data
+
+
 def _get_fullres_download_bytes(
     image_hash: str,
     filter_name: str,
@@ -224,25 +259,37 @@ def _get_fullres_download_bytes(
     fmt: str,
     quality: int,
     fallback_preview_path: str | None = None,
+    fallback_thumb_path: str | None = None,
 ) -> bytes:
-    frozen_params = tuple(sorted(params.items()))
-    cache_key = (image_hash, filter_name, int(intensity), frozen_params, fmt.upper(), int(quality))
+    # repr() keeps the cache key hashable even if a filter has list/dict parameters.
+    cache_key = (
+        image_hash, filter_name, int(intensity), repr(sorted(params.items())),
+        fmt.upper(), int(quality), str(fallback_preview_path), str(fallback_thumb_path),
+    )
     cached = st.session_state.fullres_cache.get(cache_key)
-    if cached is not None:
+    if cached:
         return cached
 
+    rendered = None
     img_entry = st.session_state.decoded_images.get(image_hash)
     if img_entry is not None:
-        rendered = run_filter(filter_name, img_entry["full"], intensity=intensity, params=params)
-    elif fallback_preview_path and Path(fallback_preview_path).is_file():
-        import numpy as np
+        try:
+            rendered = run_filter(filter_name, img_entry["full"], intensity=intensity, params=params)
+        except Exception:
+            # If the original is no longer in this session, use the saved tray preview below.
+            rendered = None
 
-        with Image.open(fallback_preview_path) as im:
-            rendered = np.asarray(im.convert("RGB"))
-    else:
-        return b""
+    if rendered is None:
+        for candidate in (fallback_preview_path, fallback_thumb_path):
+            if candidate and Path(candidate).is_file():
+                with Image.open(candidate) as saved_image:
+                    rendered = saved_image.copy()
+                break
 
-    data = encode_image_bytes(rendered, fmt=fmt, quality=quality)
+    if rendered is None:
+        raise FileNotFoundError("The saved image is no longer available. Please apply the filter again and retry.")
+
+    data = _encode_download_image(rendered, fmt=fmt, quality=quality)
     st.session_state.fullres_cache[cache_key] = data
     return data
 
@@ -283,18 +330,164 @@ html,body,[data-testid="stAppViewContainer"]{background:radial-gradient(circle a
 .muted{color:var(--muted);font-size:.84rem}
 .tile-emoji{font-size:1.8rem}
 [data-testid="stSelectbox"]>div>div{background:#1b102d!important;border:1px solid #7950a8!important;border-radius:12px!important;color:white!important}
+
+/* Keep the Advanced settings expander dark and readable. */
+[data-testid="stExpander"] details,
+[data-testid="stExpander"] details > summary,
+[data-testid="stExpander"] details > summary:hover {
+    background: #211438 !important;
+    color: #fffaff !important;
+    border-color: #7950a8 !important;
+}
+[data-testid="stExpander"] summary,
+[data-testid="stExpander"] summary p,
+[data-testid="stExpander"] summary span,
+[data-testid="stExpander"] summary svg {
+    color: #fffaff !important;
+    fill: #fffaff !important;
+}
+
+/* Make selectbox labels, selected values and dropdown options white. */
+[data-testid="stSelectbox"] label,
+[data-testid="stSelectbox"] label p,
+[data-testid="stSelectbox"] [data-baseweb="select"],
+[data-testid="stSelectbox"] [data-baseweb="select"] *,
+[data-baseweb="popover"] [role="listbox"],
+[data-baseweb="popover"] [role="option"],
+[data-baseweb="popover"] [role="option"] * {
+    color: #fffaff !important;
+}
+[data-testid="stSelectbox"] [data-baseweb="select"] > div {
+    background: #1b102d !important;
+    border-color: #9b4dff !important;
+}
+[data-baseweb="popover"] [role="listbox"],
+[data-baseweb="popover"] [role="option"] {
+    background: #211438 !important;
+}
+[data-baseweb="popover"] [role="option"]:hover {
+    background: #493064 !important;
+}
 [data-testid="stSlider"] label,[data-testid="stFileUploader"] label{color:#eee4fa!important;font-weight:700!important}
 [data-testid="stFileUploader"] section{background:rgba(26,15,43,.8)!important;border:2px dashed #b14cff!important;border-radius:17px!important}
 [data-testid="stFileUploader"] section *{color:#eee4fa!important}
 [data-testid="stFileUploader"] button{background:#392153!important;color:white!important;border:1px solid #9b4dff!important;border-radius:9px!important}
-.stButton>button{border-radius:999px!important;min-height:2.55rem;font-weight:800!important;border:1px solid #b45cff!important;background:linear-gradient(100deg,#8b35df,#d83fbd)!important;color:white!important}
-.stButton>button:hover{border-color:var(--yellow)!important;box-shadow:0 0 18px rgba(237,69,200,.35)}
+/* Apply the same gradient to Streamlit primary and secondary buttons. */
+div[data-testid="stButton"] button,
+.stButton > button,
+.st-key-mix_effect_btn button {
+    border-radius:999px!important;
+    min-height:2.55rem!important;
+    font-weight:800!important;
+    border:1px solid #b45cff!important;
+    background:linear-gradient(100deg,#8b35df 0%,#d83fbd 100%)!important;
+    color:#fffaff!important;
+    opacity:1!important;
+    box-shadow:none;
+}
+div[data-testid="stButton"] button:hover,
+.stButton > button:hover,
+.st-key-mix_effect_btn button:hover {
+    border-color:var(--yellow)!important;
+    background:linear-gradient(100deg,#963ce8 0%,#e34bc9 100%)!important;
+    color:#fffaff!important;
+    box-shadow:0 0 18px rgba(237,69,200,.35)!important;
+}
 [data-testid="stDownloadButton"] button{border-radius:999px!important;min-height:2.55rem;font-weight:800!important;background:transparent!important;color:white!important;border:1px solid #bd54ff!important}
 [data-testid="stImage"] img{border-radius:14px;border:1px solid rgba(180,120,230,.35)}
 .gallery-card{background:linear-gradient(145deg,#30204a,#1c112e);border:1px solid #68419a;border-radius:16px;padding:.7rem;height:100%}
 .gallery-title{font-weight:800;color:#fff;margin:.5rem 0 .15rem;font-size:.92rem}
 .gallery-meta{color:#b9abc9;font-size:.75rem;margin-bottom:.45rem}
 .footer{color:#9886ad;text-align:center;font-size:.75rem;letter-spacing:.08em;padding-top:2rem}
+
+/* Strong, version-tolerant styling for the Advanced settings expander. */
+div[data-testid="stExpander"],
+div[data-testid="stExpander"] details,
+div[data-testid="stExpander"] details[open],
+div[data-testid="stExpander"] details > summary,
+div[data-testid="stExpander"] details > summary:hover,
+div[data-testid="stExpander"] details > summary:focus,
+div[data-testid="stExpander"] details > summary:focus-visible,
+div[data-testid="stExpander"] details > summary > div,
+div[data-testid="stExpander"] details > summary > div:hover,
+div[data-testid="stExpander"] .streamlit-expanderHeader {
+    background: #211438 !important;
+    background-color: #211438 !important;
+    background-image: none !important;
+    color: #ffffff !important;
+    border-color: #7950a8 !important;
+    box-shadow: none !important;
+}
+div[data-testid="stExpander"] details > summary *,
+div[data-testid="stExpander"] .streamlit-expanderHeader *,
+div[data-testid="stExpander"] details > summary svg {
+    color: #ffffff !important;
+    fill: #ffffff !important;
+    opacity: 1 !important;
+    -webkit-text-fill-color: #ffffff !important;
+}
+div[data-testid="stExpander"] details > summary p,
+div[data-testid="stExpander"] details > summary span,
+div[data-testid="stExpander"] details > summary [data-testid="stMarkdownContainer"] {
+    color: #ffffff !important;
+    -webkit-text-fill-color: #ffffff !important;
+}
+
+/* Preset label and selected value: force readable white text. */
+div[data-testid="stSelectbox"] label,
+div[data-testid="stSelectbox"] label *,
+div[data-testid="stSelectbox"] [role="combobox"],
+div[data-testid="stSelectbox"] [role="combobox"] *,
+div[data-testid="stSelectbox"] [data-baseweb="select"],
+div[data-testid="stSelectbox"] [data-baseweb="select"] *,
+div[data-testid="stSelectbox"] [data-baseweb="select"] > div {
+    color: #ffffff !important;
+    -webkit-text-fill-color: #ffffff !important;
+    background-color: #1b102d !important;
+    border-color: #9b4dff !important;
+}
+/* Force selected selectbox values such as Default and None to bright white.
+   Streamlit/BaseWeb versions use different internal class names, so target
+   the selectbox subtree rather than relying on generated class names. */
+div[data-testid="stSelectbox"] [data-baseweb="select"] *,
+div[data-testid="stSelectbox"] [role="combobox"] *,
+div[data-testid="stSelectbox"] [role="combobox"],
+div[data-testid="stSelectbox"] input,
+div[data-testid="stSelectbox"] span,
+div[data-testid="stSelectbox"] p,
+div[data-testid="stSelectbox"] div {
+    color: #ffffff !important;
+    -webkit-text-fill-color: #ffffff !important;
+    opacity: 1 !important;
+    text-shadow: none !important;
+}
+div[data-testid="stSelectbox"] [data-baseweb="select"] {
+    color: #ffffff !important;
+    -webkit-text-fill-color: #ffffff !important;
+}
+div[data-testid="stSelectbox"] [data-baseweb="select"] svg {
+    color: #ffffff !important;
+    fill: #ffffff !important;
+    opacity: 1 !important;
+}
+
+
+/* Dropdown menu is rendered in a portal, outside the selectbox container. */
+div[data-baseweb="popover"],
+div[data-baseweb="popover"] *,
+ul[role="listbox"],
+ul[role="listbox"] *,
+li[role="option"],
+li[role="option"] * {
+    color: #ffffff !important;
+    -webkit-text-fill-color: #ffffff !important;
+    background-color: #211438 !important;
+}
+li[role="option"]:hover,
+li[role="option"][aria-selected="true"] {
+    background-color: #493064 !important;
+}
+
 </style>
 """, unsafe_allow_html=True)
 
@@ -448,155 +641,18 @@ selected_spec = FILTERS[selected]
 description = selected_spec["description"]
 st.markdown("<div class='anchor-gap'></div>", unsafe_allow_html=True)
 
-settings_col, original_col, result_col = st.columns([.88, 1.15, 1.15], gap="medium")
 
-with settings_col:
-    st.markdown('<div class="panel-heading">✦ Your settings</div>', unsafe_allow_html=True)
-    st.markdown(f'<div class="muted" style="margin-bottom:.65rem;">{html.escape(description)}</div>', unsafe_allow_html=True)
-    intensity = st.slider(
-        "Filter intensity",
-        min_value=0,
-        max_value=100,
-        key="widget_intensity",
+
+# Compact top action row: photo upload on the left, actions stacked on the right.
+upload_col, action_col = st.columns([1.08, 0.92], gap="medium", vertical_alignment="center")
+with upload_col:
+    st.markdown("<div class='panel-heading'>Upload your photo</div>", unsafe_allow_html=True)
+    uploaded = st.file_uploader(
+        "Choose a photo",
+        type=["jpg", "jpeg", "png"],
+        key="main_upload",
+        help="Upload a JPG or PNG image (up to 200 MB).",
     )
-    st.session_state.intensity_value = int(intensity)
-
-    live_update = st.checkbox(
-        "Live update",
-        value=True,
-        key="live_update_toggle",
-        help="Automatically render the preview whenever you adjust a slider.",
-    )
-
-    cur_mix_preview = st.session_state.mix_settings[selected]
-    if cur_mix_preview.get("mix_filter", "None") != "None" and int(cur_mix_preview.get("mix_amount", 0)) > 0:
-        st.markdown(
-            f'<div style="background:rgba(155,77,255,.18);border:1px solid #b45cff;border-radius:10px;'
-            f'padding:.4rem .65rem;margin:.25rem 0 .55rem;font-size:.82rem;color:#f3e8ff;">'
-            f'🎲 <strong>Mix active:</strong> {html.escape(selected)} × {html.escape(cur_mix_preview["mix_filter"])} '
-            f'({int(cur_mix_preview["mix_amount"])}% · {html.escape(cur_mix_preview["mix_mode"])})</div>',
-            unsafe_allow_html=True,
-        )
-
-    with st.expander("Advanced settings", expanded=False):
-        current_params = dict(st.session_state.filter_params[selected])
-        # Read live widget values before rendering Preset so the Preset box stays honest
-        live_widget_vals = dict(current_params)
-        for param in list(selected_spec.get("params", [])) + list(POST_PARAMS):
-            pkey = param["key"]
-            wkey = f"widget_param_{selected}_{pkey}"
-            if wkey in st.session_state:
-                live_widget_vals[pkey] = st.session_state[wkey]
-
-        presets = selected_spec.get("presets", {})
-        if presets:
-            preset_options = ["Default", "Subtle", "Strong", "Custom"]
-            preset_key = f"preset_choice_{selected}"
-            st.session_state[preset_key] = _detect_matching_preset(selected, live_widget_vals)
-            st.selectbox(
-                "Preset",
-                options=preset_options,
-                key=preset_key,
-                on_change=_apply_preset_callback,
-                args=(selected,),
-                help="Quickly apply Subtle, Default, or Strong parameter values.",
-            )
-
-        for param in selected_spec.get("params", []):
-            pkey = param["key"]
-            wkey = f"widget_param_{selected}_{pkey}"
-            if wkey not in st.session_state:
-                st.session_state[wkey] = current_params.get(pkey, param["default"])
-
-            if param["type"] == "checkbox":
-                val = st.checkbox(
-                    param["label"],
-                    key=wkey,
-                    help=param.get("help", ""),
-                )
-            else:
-                val = st.slider(
-                    param["label"],
-                    min_value=param["min"],
-                    max_value=param["max"],
-                    step=param["step"],
-                    key=wkey,
-                    help=param.get("help", ""),
-                )
-            current_params[pkey] = val
-
-        st.markdown("---")
-        st.caption("Tone & Detail (post-filter)")
-        for param in POST_PARAMS:
-            pkey = param["key"]
-            wkey = f"widget_param_{selected}_{pkey}"
-            if wkey not in st.session_state:
-                st.session_state[wkey] = current_params.get(pkey, param["default"])
-            current_params[pkey] = st.slider(
-                param["label"],
-                min_value=param["min"],
-                max_value=param["max"],
-                step=param["step"],
-                key=wkey,
-                help=param.get("help", ""),
-            )
-
-        st.session_state.filter_params[selected] = current_params
-
-        st.markdown("---")
-        st.caption("Mix Effect (combine 2nd filter)")
-        mix_cfg = dict(st.session_state.mix_settings[selected])
-        mix_f_key = f"widget_mix_filter_{selected}"
-        mix_a_key = f"widget_mix_amount_{selected}"
-        mix_m_key = f"widget_mix_mode_{selected}"
-        if mix_f_key not in st.session_state:
-            st.session_state[mix_f_key] = mix_cfg.get("mix_filter", "None")
-        if mix_a_key not in st.session_state:
-            st.session_state[mix_a_key] = int(mix_cfg.get("mix_amount", 45))
-        if mix_m_key not in st.session_state:
-            st.session_state[mix_m_key] = mix_cfg.get("mix_mode", "Layer")
-
-        mix_options = ["None"] + list(FILTERS.keys())
-        chosen_mix = st.selectbox(
-            "Mix with filter",
-            options=mix_options,
-            key=mix_f_key,
-            help="Blend or stack a second artistic filter with your current effect.",
-        )
-        if chosen_mix != "None":
-            chosen_amt = st.slider(
-                "Mix strength (%)",
-                min_value=0,
-                max_value=100,
-                step=5,
-                key=mix_a_key,
-                help="How strongly the second filter influences the artwork.",
-            )
-            chosen_mode = st.selectbox(
-                "Mix mode",
-                options=["Layer", "Blend"],
-                key=mix_m_key,
-                help="Layer runs the 2nd filter on top of the 1st; Blend mixes both outputs side-by-side.",
-            )
-        else:
-            chosen_amt = st.session_state[mix_a_key]
-            chosen_mode = st.session_state[mix_m_key]
-
-        st.session_state.mix_settings[selected] = {
-            "mix_filter": chosen_mix,
-            "mix_amount": int(chosen_amt),
-            "mix_mode": chosen_mode,
-        }
-
-        st.button(
-            "Reset to defaults",
-            key=f"reset_defaults_{selected}",
-            on_click=_reset_defaults_callback,
-            args=(selected,),
-            width="stretch",
-        )
-
-    uploaded = st.file_uploader("Upload your photo", type=["jpg", "jpeg", "png"], key="main_upload")
 
 active_image_hash = None
 active_image_entry = None
@@ -621,6 +677,7 @@ if uploaded is not None:
             }
             st.session_state.current_image_hash = img_hash
             st.session_state.preview_cache = {}
+            st.session_state.last_applied_result = None
             st.session_state.fullres_cache = {}
             st.session_state.tray_entries = handle_new_image(
                 st.session_state.tray_entries, session_dir, img_hash
@@ -635,41 +692,24 @@ if uploaded is not None:
 if upload_error:
     st.error(upload_error)
 
-with original_col:
-    st.markdown('<div class="panel-heading">◉ Original photo</div>', unsafe_allow_html=True)
-    if active_image_entry is not None:
-        orig_w, orig_h = active_image_entry["orig_size"]
-        prev_w, prev_h = active_image_entry["prev_size"]
-        st.markdown(
-            f'<div class="muted" style="min-height:2.4rem;display:flex;align-items:center;">'
-            f'Unedited source · {orig_w}×{orig_h} px</div>',
-            unsafe_allow_html=True,
-        )
-        st.image(active_image_entry["preview"], width="stretch")
-        st.caption(f"Preview size: {prev_w}×{prev_h} px")
-    else:
-        st.info("Upload a photo to preview it here.")
 
 active_mix = dict(st.session_state.mix_settings[selected])
 is_mixed = active_mix.get("mix_filter", "None") != "None" and int(active_mix.get("mix_amount", 0)) > 0
 
-act_col1, act_col2, act_col3, _ = st.columns([1.0, 1.0, 0.85, 0.95], gap="small")
-with act_col1:
+with action_col:
+    st.markdown("<div class='panel-heading'>Your actions</div>", unsafe_allow_html=True)
     apply_clicked = st.button(
         f"✦ Apply {selected}",
         type="primary",
         width="stretch",
         disabled=active_image_entry is None,
     )
-with act_col2:
     st.button(
         "🎲 Mix Effect",
         key="mix_effect_btn",
         on_click=_mix_effect_callback,
         width="stretch",
-        help="For fun: mash up two filters with creative settings in one click!",
     )
-with act_col3:
     if is_mixed:
         st.button(
             "✕ Clear mix",
@@ -679,6 +719,184 @@ with act_col3:
             width="stretch",
             help="Return to single-filter mode.",
         )
+
+
+settings_col, original_col, result_col = st.columns(
+    [.88, 1.15, 1.15], gap="medium", vertical_alignment="top"
+)
+with settings_col:
+    st.markdown('<div class="panel-heading">✦ Your settings</div>', unsafe_allow_html=True)
+    st.markdown(f'<div class="muted" style="margin-bottom:.65rem;">{html.escape(description)}</div>', unsafe_allow_html=True)
+    intensity = st.slider(
+        "Filter intensity",
+        min_value=0,
+        max_value=100,
+        key="widget_intensity",
+    )
+    st.session_state.intensity_value = int(intensity)
+
+    cur_mix_preview = st.session_state.mix_settings[selected]
+    if cur_mix_preview.get("mix_filter", "None") != "None" and int(cur_mix_preview.get("mix_amount", 0)) > 0:
+        st.markdown(
+            f'<div style="background:rgba(155,77,255,.18);border:1px solid #b45cff;border-radius:10px;'
+            f'padding:.4rem .65rem;margin:.25rem 0 .55rem;font-size:.82rem;color:#f3e8ff;">'
+            f'🎲 <strong>Mix active:</strong> {html.escape(selected)} × {html.escape(cur_mix_preview["mix_filter"])} '
+            f'({int(cur_mix_preview["mix_amount"])}% · {html.escape(cur_mix_preview["mix_mode"])})</div>',
+            unsafe_allow_html=True,
+        )
+
+    with st.expander("Advanced settings", expanded=False):
+        current_params = dict(st.session_state.filter_params[selected])
+
+        # Keep the Preset selector full-width at the top.
+        live_widget_vals = dict(current_params)
+        all_params = list(selected_spec.get("params", [])) + list(POST_PARAMS)
+        for param in all_params:
+            pkey = param["key"]
+            wkey = f"widget_param_{selected}_{pkey}"
+            if wkey in st.session_state:
+                live_widget_vals[pkey] = st.session_state[wkey]
+
+        presets = selected_spec.get("presets", {})
+        if presets:
+            preset_options = ["Default", "Subtle", "Strong", "Custom"]
+            preset_key = f"preset_choice_{selected}"
+            st.session_state[preset_key] = _detect_matching_preset(selected, live_widget_vals)
+            st.selectbox(
+                "Preset",
+                options=preset_options,
+                key=preset_key,
+                on_change=_apply_preset_callback,
+                args=(selected,),
+                help="Quickly apply Subtle, Default, or Strong parameter values.",
+            )
+
+        # Basic filter controls: sliders in two columns, checkboxes side-by-side.
+        basic_params = list(selected_spec.get("params", []))
+        basic_sliders = [p for p in basic_params if p["type"] != "checkbox"]
+        basic_checks = [p for p in basic_params if p["type"] == "checkbox"]
+
+        if basic_sliders:
+            slider_cols = st.columns(2, gap="medium")
+            for idx, param in enumerate(basic_sliders):
+                pkey = param["key"]
+                wkey = f"widget_param_{selected}_{pkey}"
+                if wkey not in st.session_state:
+                    st.session_state[wkey] = current_params.get(pkey, param["default"])
+                with slider_cols[idx % 2]:
+                    current_params[pkey] = st.slider(
+                        param["label"],
+                        min_value=param["min"],
+                        max_value=param["max"],
+                        step=param["step"],
+                        key=wkey,
+                        help=param.get("help", ""),
+                    )
+
+        if basic_checks:
+            check_cols = st.columns(2, gap="medium")
+            for idx, param in enumerate(basic_checks):
+                pkey = param["key"]
+                wkey = f"widget_param_{selected}_{pkey}"
+                if wkey not in st.session_state:
+                    st.session_state[wkey] = current_params.get(pkey, param["default"])
+                with check_cols[idx % 2]:
+                    current_params[pkey] = st.checkbox(
+                        param["label"],
+                        key=wkey,
+                        help=param.get("help", ""),
+                    )
+
+        st.markdown("---")
+        st.markdown("**Tone & Detail**")
+        tone_cols = st.columns(3, gap="small")
+        for idx, param in enumerate(POST_PARAMS):
+            pkey = param["key"]
+            wkey = f"widget_param_{selected}_{pkey}"
+            if wkey not in st.session_state:
+                st.session_state[wkey] = current_params.get(pkey, param["default"])
+            with tone_cols[idx % 3]:
+                current_params[pkey] = st.slider(
+                    param["label"],
+                    min_value=param["min"],
+                    max_value=param["max"],
+                    step=param["step"],
+                    key=wkey,
+                    help=param.get("help", ""),
+                )
+
+        st.session_state.filter_params[selected] = current_params
+
+        st.markdown("---")
+        st.markdown("**Mix Effect**")
+        mix_cfg = dict(st.session_state.mix_settings[selected])
+        mix_f_key = f"widget_mix_filter_{selected}"
+        mix_a_key = f"widget_mix_amount_{selected}"
+        mix_m_key = f"widget_mix_mode_{selected}"
+        if mix_f_key not in st.session_state:
+            st.session_state[mix_f_key] = mix_cfg.get("mix_filter", "None")
+        if mix_a_key not in st.session_state:
+            st.session_state[mix_a_key] = int(mix_cfg.get("mix_amount", 45))
+        if mix_m_key not in st.session_state:
+            st.session_state[mix_m_key] = mix_cfg.get("mix_mode", "Layer")
+
+        mix_options = ["None"] + list(FILTERS.keys())
+        chosen_mix = st.selectbox(
+            "Mix with filter",
+            options=mix_options,
+            key=mix_f_key,
+            help="Blend or stack a second artistic filter with your current effect.",
+        )
+        if chosen_mix != "None":
+            mix_cols = st.columns(2, gap="medium")
+            with mix_cols[0]:
+                chosen_amt = st.slider(
+                    "Mix strength (%)",
+                    min_value=0,
+                    max_value=100,
+                    step=5,
+                    key=mix_a_key,
+                    help="How strongly the second filter influences the artwork.",
+                )
+            with mix_cols[1]:
+                chosen_mode = st.selectbox(
+                    "Mix mode",
+                    options=["Layer", "Blend"],
+                    key=mix_m_key,
+                    help="Layer runs the 2nd filter on top of the 1st; Blend mixes both outputs.",
+                )
+        else:
+            chosen_amt = st.session_state[mix_a_key]
+            chosen_mode = st.session_state[mix_m_key]
+
+        st.session_state.mix_settings[selected] = {
+            "mix_filter": chosen_mix,
+            "mix_amount": int(chosen_amt),
+            "mix_mode": chosen_mode,
+        }
+
+        st.button(
+            "Reset to defaults",
+            key=f"reset_defaults_{selected}",
+            on_click=_reset_defaults_callback,
+            args=(selected,),
+            width="stretch",
+        )
+
+
+
+with original_col:
+    st.markdown('<div class="panel-heading">◉ Original photo</div>', unsafe_allow_html=True)
+    if active_image_entry is not None:
+        orig_w, orig_h = active_image_entry["orig_size"]
+        prev_w, prev_h = active_image_entry["prev_size"]
+        st.image(active_image_entry["preview"], width="stretch")
+    else:
+        st.info("Upload a photo to preview it here.")
+
+active_mix = dict(st.session_state.mix_settings[selected])
+is_mixed = active_mix.get("mix_filter", "None") != "None" and int(active_mix.get("mix_amount", 0)) > 0
+
 
 current_params = dict(st.session_state.filter_params[selected])
 render_params = dict(current_params)
@@ -692,96 +910,105 @@ result_elapsed = None
 filter_warning = None
 filter_error = None
 
-if active_image_entry is not None and active_image_hash is not None:
-    frozen_params = tuple(sorted(render_params.items()))
-    cache_key = (active_image_hash, selected, int(intensity), frozen_params)
-    if apply_clicked:
-        st.session_state.preview_cache.pop(cache_key, None)
+# A filter is rendered ONLY when the user presses the Apply button.
+# Keep the last applied result visible while the user adjusts settings.
+last_applied = st.session_state.get("last_applied_result")
+if last_applied and last_applied.get("image_hash") == active_image_hash:
+    result_preview = last_applied.get("preview")
+    result_elapsed = last_applied.get("elapsed")
 
-    should_render = live_update or apply_clicked or (cache_key in st.session_state.preview_cache)
-    if should_render:
-        if cache_key in st.session_state.preview_cache:
-            result_preview, result_elapsed = st.session_state.preview_cache[cache_key]
-        else:
-            try:
-                spinner_label = (
-                    f"Mixing {selected} × {active_mix['mix_filter']}..."
-                    if is_mixed
-                    else f"Applying {selected}..."
-                )
-                with st.spinner(spinner_label):
-                    t0 = time.perf_counter()
-                    result_preview = run_filter(
-                        selected,
-                        active_image_entry["preview"],
-                        intensity=int(intensity),
-                        params=render_params,
-                    )
-                    result_elapsed = time.perf_counter() - t0
-                st.session_state.preview_cache[cache_key] = (result_preview, result_elapsed)
-                st.session_state.tray_entries, _ = save_entry(
-                    st.session_state.tray_entries,
-                    session_dir=session_dir,
-                    image_hash=active_image_hash,
-                    filter_name=selected,
-                    intensity=int(intensity),
-                    params=render_params,
-                    preview_image=result_preview,
-                    processing_time=result_elapsed,
-                )
-            except (ImportError, AttributeError):
-                filter_warning = f"{selected} is not ready yet. Its developer needs to finish the filter module."
-            except Exception as error:
-                filter_error = f"Could not apply {selected}: {error}"
+mix_effect_clicked = bool(st.session_state.pop("_mix_effect_clicked", False))
+if (apply_clicked or mix_effect_clicked) and active_image_entry is not None and active_image_hash is not None:
+    try:
+        spinner_label = (
+            f"Mixing {selected} × {active_mix['mix_filter']}..."
+            if is_mixed
+            else f"Applying {selected}..."
+        )
+        with st.spinner(spinner_label):
+            t0 = time.perf_counter()
+            result_preview = run_filter(
+                selected,
+                active_image_entry["preview"],
+                intensity=int(intensity),
+                params=render_params,
+            )
+            result_elapsed = time.perf_counter() - t0
+
+        cache_key = (active_image_hash, selected, int(intensity), tuple(sorted(render_params.items())))
+        st.session_state.preview_cache[cache_key] = (result_preview, result_elapsed)
+        st.session_state.last_applied_result = {
+            "image_hash": active_image_hash,
+            "filter_name": selected,
+            "intensity": int(intensity),
+            "params": dict(render_params),
+            "mix": dict(active_mix),
+            "preview": result_preview,
+            "elapsed": result_elapsed,
+        }
+        st.session_state.tray_entries, _ = save_entry(
+            st.session_state.tray_entries,
+            session_dir=session_dir,
+            image_hash=active_image_hash,
+            filter_name=selected,
+            intensity=int(intensity),
+            params=render_params,
+            preview_image=result_preview,
+            processing_time=result_elapsed,
+        )
+    except (ImportError, AttributeError):
+        filter_warning = f"{selected} is not ready yet. Its developer needs to finish the filter module."
+    except Exception as error:
+        filter_error = f"Could not apply {selected}: {error}"
 
 with result_col:
+    displayed_result = st.session_state.get("last_applied_result")
+    if displayed_result and displayed_result.get("image_hash") == active_image_hash:
+        shown_filter = displayed_result["filter_name"]
+        shown_mix = displayed_result.get("mix", {})
+        shown_is_mixed = shown_mix.get("mix_filter", "None") != "None" and int(shown_mix.get("mix_amount", 0)) > 0
+    else:
+        shown_filter = selected
+        shown_mix = active_mix
+        shown_is_mixed = is_mixed
     result_heading = (
-        f"{selected} × {active_mix['mix_filter']}"
-        if is_mixed
-        else selected
+        f"{shown_filter} × {shown_mix['mix_filter']}"
+        if shown_is_mixed
+        else shown_filter
     )
-    st.markdown(f'<div class="panel-heading">✦ {html.escape(result_heading)} result</div>', unsafe_allow_html=True)
+    st.markdown(
+        f'<div class="panel-heading">✦ {html.escape(result_heading)} result</div>',
+        unsafe_allow_html=True,
+    )
+
     if filter_warning:
         st.warning(filter_warning)
     elif filter_error:
         st.error(filter_error)
     elif result_preview is not None:
-        orig_w, orig_h = active_image_entry["orig_size"]
-        prev_w, prev_h = active_image_entry["prev_size"]
-        cmp_col1, cmp_col2 = st.columns([1.15, 1.0], vertical_alignment="center")
-        with cmp_col1:
-            compare_on = st.checkbox(
-                "Compare before / after",
-                value=False,
-                key="compare_split_toggle",
-                help="Toggle an interactive split line directly on the image. Drag the handle left or right to compare.",
+        st.image(result_preview, width="stretch")
+        applied = st.session_state.get("last_applied_result")
+        current_signature = (selected, int(intensity), tuple(sorted(render_params.items())))
+        applied_signature = None
+        if applied and applied.get("image_hash") == active_image_hash:
+            applied_signature = (
+                applied.get("filter_name"),
+                int(applied.get("intensity", 0)),
+                tuple(sorted(applied.get("params", {}).items())),
             )
-        with cmp_col2:
-            if compare_on:
-                st.markdown(
-                    '<div class="muted" style="text-align:right;font-size:.78rem;">↔ Drag the bar on the image</div>',
-                    unsafe_allow_html=True,
-                )
-
-        if compare_on:
-            compare_html = make_interactive_compare_html(
-                active_image_entry["preview"],
-                result_preview,
-                initial_percent=50,
-            )
-            st.iframe(compare_html, width="stretch", height="content")
-        else:
-            st.image(result_preview, width="stretch")
-        st.caption(
-            f"Preview {max(prev_w, prev_h)} px, full resolution is used for download · "
-            f"Done in {result_elapsed:.2f} s · Original {orig_w}×{orig_h} px"
-        )
+        if applied_signature != current_signature:
+            st.caption("Settings changed. Click Apply Cartoon or Mix Effect to update the result.")
     elif active_image_entry is not None:
-        st.info("Live update is off. Click Apply to render with the current settings.")
+        st.info("Your photo is ready. Click Apply Cartoon or Mix Effect to create the result.")
     else:
-        st.info("Upload a photo to see your filtered result automatically.")
+        st.info("Upload a photo, then click Apply Cartoon to create your result.")
 
 if result_preview is not None and active_image_hash is not None:
+    applied_for_download = st.session_state.get("last_applied_result") or {}
+    download_filter = applied_for_download.get("filter_name", selected)
+    download_intensity = int(applied_for_download.get("intensity", int(intensity)))
+    download_params = dict(applied_for_download.get("params", render_params))
+    download_mix = applied_for_download.get("mix", active_mix)
     dl_col1, dl_col2, dl_col3 = st.columns([1.2, 0.8, 1.0], gap="medium", vertical_alignment="bottom")
     with dl_col2:
         dl_format = st.selectbox("Format", ["PNG", "JPG"], key="download_format")
@@ -793,26 +1020,38 @@ if result_preview is not None and active_image_hash is not None:
     with dl_col1:
         ext = "jpg" if dl_format == "JPG" else "png"
         mime = "image/jpeg" if dl_format == "JPG" else "image/png"
-        slug = selected.lower().replace(" ", "_")
-        if is_mixed:
-            mix_slug = active_mix["mix_filter"].lower().replace(" ", "_")
+        slug = download_filter.lower().replace(" ", "_")
+        download_is_mixed = download_mix.get("mix_filter", "None") != "None" and int(download_mix.get("mix_amount", 0)) > 0
+        if download_is_mixed:
+            mix_slug = download_mix["mix_filter"].lower().replace(" ", "_")
             slug = f"{slug}_x_{mix_slug}"
+        try:
+            current_download_data = _get_fullres_download_bytes(
+                active_image_hash,
+                download_filter,
+                download_intensity,
+                download_params,
+                dl_format,
+                int(dl_quality),
+            )
+        except Exception as download_error:
+            current_download_data = None
+            st.warning(f"Could not prepare the download: {download_error}")
+
         st.download_button(
             "↓ Download current artwork",
-            data=lambda h=active_image_hash, f=selected, i=int(intensity), p=dict(render_params), fmt=dl_format, q=int(dl_quality): _get_fullres_download_bytes(
-                h, f, i, p, fmt, q
-            ),
+            data=current_download_data if current_download_data is not None else b"",
             file_name=f"cartoon_me_{slug}.{ext}",
             mime=mime,
             on_click="ignore",
             key="download_current_artwork",
             width="stretch",
+            disabled=current_download_data is None,
         )
 
 st.markdown(
     '<div class="neon-rule"></div><div class="section-kicker">02 / YOUR CREATIONS</div>'
-    '<div class="section-title">🗂️ Result Tray</div>'
-    '<div class="section-copy">Every distinct result is cached here so you can compare, pin, reload settings, or download at full resolution.</div>',
+    '<div class="section-title">Gallery</div>',
     unsafe_allow_html=True,
 )
 
@@ -901,52 +1140,41 @@ if tray_entries:
                         st.session_state.tray_entries, entry_id, pinned=pin_val
                     )
 
-                b1, b2, b3 = st.columns(3, gap="small")
+                b1, b2 = st.columns(2, gap="small")
                 with b1:
-                    if st.button("Load", key=f"tray_load_{entry_id}", width="stretch", help="Restore filter and slider settings"):
-                        f_name, f_int, f_params = restore_entry_settings(entry)
-                        if f_name in FILTERS:
-                            mix_f = f_params.pop("mix_filter", "None")
-                            mix_a = int(f_params.pop("mix_amount", 45))
-                            mix_m = str(f_params.pop("mix_mode", "Layer"))
-                            st.session_state.selected_filter = f_name
-                            st.session_state.intensity_value = f_int
-                            st.session_state.widget_intensity = f_int
-                            merged = get_default_params(f_name)
-                            merged.update(f_params)
-                            st.session_state.filter_params[f_name] = merged
-                            _sync_widget_params_for(f_name, merged)
-                            mix_cfg = {"mix_filter": mix_f, "mix_amount": mix_a, "mix_mode": mix_m}
-                            st.session_state.mix_settings[f_name] = mix_cfg
-                            _sync_widget_mix_for(f_name, mix_cfg)
-                            st.session_state[f"preset_choice_{f_name}"] = _detect_matching_preset(f_name, merged)
-                            st.rerun()
-                with b2:
                     dl_fmt_tray = st.session_state.get("download_format", "PNG")
                     dl_q_tray = st.session_state.get("download_quality", 92)
                     ext_t = "jpg" if dl_fmt_tray == "JPG" else "png"
                     mime_t = "image/jpeg" if dl_fmt_tray == "JPG" else "image/png"
                     slug_t = entry["filter_name"].lower().replace(" ", "_")
+                    try:
+                        tray_download_data = _get_fullres_download_bytes(
+                            entry["image_hash"],
+                            entry["filter_name"],
+                            entry["intensity"],
+                            entry.get("params", {}),
+                            dl_fmt_tray,
+                            int(dl_q_tray),
+                            fallback_preview_path=entry.get("preview_path"),
+                            fallback_thumb_path=entry.get("thumb_path"),
+                        )
+                    except Exception as download_error:
+                        tray_download_data = None
+                        st.caption(f"Download unavailable: {download_error}")
+
                     st.download_button(
-                        "↓",
-                        data=lambda e=entry, fmt=dl_fmt_tray, q=int(dl_q_tray): _get_fullres_download_bytes(
-                            e["image_hash"],
-                            e["filter_name"],
-                            e["intensity"],
-                            e.get("params", {}),
-                            fmt,
-                            q,
-                            fallback_preview_path=e.get("preview_path"),
-                        ),
+                        "Download",
+                        data=tray_download_data if tray_download_data is not None else b"",
                         file_name=f"cartoon_me_{slug_t}_{entry_id[:6]}.{ext_t}",
                         mime=mime_t,
                         on_click="ignore",
                         key=f"tray_dl_{entry_id}",
                         width="stretch",
                         help="Download full-resolution image",
+                        disabled=tray_download_data is None,
                     )
-                with b3:
-                    if st.button("🗑", key=f"tray_del_{entry_id}", width="stretch", help="Delete from tray"):
+                with b2:
+                    if st.button("Delete", key=f"tray_del_{entry_id}", width="stretch", help="Delete from gallery"):
                         st.session_state.tray_entries = delete_entry(
                             st.session_state.tray_entries, entry_id
                         )
@@ -954,6 +1182,6 @@ if tray_entries:
 
                 st.markdown('</div>', unsafe_allow_html=True)
 else:
-    st.info("Your Result Tray is waiting for its first artwork.")
+    st.info("Your gallery is waiting for its first artwork.")
 
 st.markdown('<div class="neon-rule"></div><div class="footer">CARTOON ME! · DIGITAL ART LAB · MADE TO CREATE</div>', unsafe_allow_html=True)
