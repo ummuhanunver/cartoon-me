@@ -1,87 +1,95 @@
 # Cartoon Me! – Creative Photo Filter Studio
 
-## About the Project
+Cartoon Me! is a local Streamlit + OpenCV photo filter studio that transforms photographs into artistic styles with live previews, fine-grained per-filter controls, and a session Result Tray.
 
-Cartoon Me! is a creative photo editing web application that transforms ordinary photographs into artistic images using different visual filters.
+## Supported Python
 
-Users can upload their photos, select a filter, adjust its intensity, preview the results, and download their transformed artwork.
+- **Python 3.10 – 3.13** (recommended; see `.python-version`).
+- Older or newer Python versions (such as 3.14/3.15) may require building OpenCV/NumPy from source or newer package wheels.
 
-## Features
+## Quick Start
 
-- Upload images in JPG, JPEG, and PNG formats.
-- Apply five different artistic filters:
-  - Cartoon
-  - Pencil Sketch
-  - Pixel Art
-  - Neon Glow
-  - Pop Art
-- Adjust filter intensity.
-- Preview original and processed images.
-- Download transformed images.
-- Save created artworks in a session gallery.
+### Windows
 
-## Technologies Used
+Double-click **`#1 - Start App (Windows).bat`**, or run from a terminal:
 
-- Python
-- Streamlit
-- OpenCV
-- NumPy
-- Pillow
-- Git and GitHub
+```bat
+"#1 - Start App (Windows).bat"
+```
 
-## Installation
+To reset `.venv` and local caches before zipping/sharing, double-click **`#2 - Clean & Reset (Windows).bat`**.
 
-1. Clone the repository:
+### macOS / Linux
 
-   ```bash
-   git clone https://github.com/ummuhanunver/cartoon-me
-   ```
+Double-click **`#1 - Start App (Mac).command`** on macOS, or run from a terminal:
 
-2. Navigate to the project directory:
+```bash
+"./#1 - Start App (Mac-Linux Terminal).sh"
+```
 
-   ```bash
-   cd cartoon-me
-   ```
+To reset `.venv` and local caches on macOS, run **`#2 - Clean & Reset (Mac).command`**.
 
-3. Create and activate a virtual environment:
+Both `#1` launchers automatically create `.venv` if needed, install `requirements.txt`, and start the app via `python -m streamlit run app.py`.
 
-   ```bash
-   python3 -m venv .venv
-   source .venv/bin/activate
-   ```
+## Running Tests
 
-4. Install the required dependencies:
+Run the full test suite from the project root:
 
-   ```bash
-   pip install -r requirements.txt
-   ```
+```bash
+python -m pytest -v
+```
 
-5. Run the application:
+Or directly (when your virtual environment is activated):
 
-   ```bash
-   streamlit run app.py
-   ```
+```bash
+pytest -v
+```
 
 ## Project Structure
 
 ```text
-cartoon-me/
-├── assets/
-├── filters/
-├── tests/
-├── utils/
-├── app.py
-├── requirements.txt
-├── README.md
-└── .gitignore
+cartoon-me-main/
+├── #1 - Start App (Mac).command           # macOS double-click launcher
+├── #1 - Start App (Mac-Linux Terminal).sh # macOS/Linux terminal launcher
+├── #1 - Start App (Windows).bat           # Windows one-click launcher
+├── #2 - Clean & Reset (Mac).command       # macOS cache & venv cleanup
+├── #2 - Clean & Reset (Windows).bat       # Windows cache & venv cleanup
+├── .streamlit/
+│   └── config.toml        # Headless server & usage stats disabled
+├── assets/                # Filter preview & banner images
+├── filters/               # Image filter modules + registry
+│   ├── cartoon.py
+│   ├── halftone.py
+│   ├── neonglow.py
+│   ├── pixel.py
+│   ├── pop_art.py
+│   ├── registry.py
+│   ├── sketch.py
+│   ├── vintage_film.py
+│   └── watercolor.py
+├── scripts/               # Benchmark utility
+├── tests/                 # Unit, regression, and tray tests
+├── utils/                 # Image, cache, and Result Tray helpers
+├── app.py                 # Streamlit UI
+├── PRESENTATION_SCRIPT.md # Team presentation script & technical guide
+├── pytest.ini             # Pytest discovery & pythonpath config
+├── requirements.txt       # Pinned dependency ranges (opencv-python-headless)
+└── .python-version        # Default Python version (3.13)
 ```
 
-## Usage
+## How to Add a Filter
 
-1. Launch the application.
-2. Upload an image.
-3. Select one of the available filters.
-4. Adjust the filter intensity.
-5. Apply the filter.
-6. Preview and download your artwork.
+1. Create `filters/<your_filter>.py` implementing `apply_<your_filter>(image, intensity=50, **kwargs)`:
+   - Input: RGB `uint8` NumPy array of shape `(H, W, 3)` (never mutate it).
+   - Output: same-shape RGB `uint8` NumPy array.
+   - `intensity` is `0`–`100` (`0` returns an independent copy of the original; `100` is the strongest effect).
+   - Optional parameters must have defaults reproducing the standard look.
+2. Add an entry to `FILTERS` in `filters/registry.py` (module, function, description, and optional `params` slider specs).
+3. Add unit tests in `tests/test_<your_filter>.py`.
 
+## Troubleshooting
+
+- **Python version too new / wheel build errors**: Install Python 3.10–3.13 (e.g., 3.13) and run `#2 - Clean & Reset (Windows).bat` (or remove `.venv`), then re-run `#1 - Start App`.
+- **Dependency install fails**: Ensure you have an active internet connection and up-to-date `pip` (`python -m pip install --upgrade pip`), then run `pip install -r requirements.txt`.
+- **Port already in use (8501)**: Stop any running Streamlit process or launch with `python -m streamlit run app.py --server.port 8502`.
+- **Running `python app.py` directly fails**: Streamlit apps must be started via `#1 - Start App (Windows).bat`, `#1 - Start App (Mac).command`, `./#1 - Start App (Mac-Linux Terminal).sh`, or `python -m streamlit run app.py`.

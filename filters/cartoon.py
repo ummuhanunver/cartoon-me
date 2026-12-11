@@ -2,7 +2,15 @@ import cv2
 import numpy as np
 
 
-def apply_cartoon(image, intensity=50):
+def apply_cartoon(
+    image,
+    intensity=50,
+    edge_thickness=1,
+    edge_strength=85,
+    color_levels=None,
+    saturation=1.55,
+    smoothing=65,
+):
 
     original = image.copy()
     strength = np.clip(intensity, 0, 100) / 100.0
@@ -21,15 +29,30 @@ def apply_cartoon(image, intensity=50):
         interpolation=cv2.INTER_AREA
     )
 
-    smooth = cv2.bilateralFilter(
-        working, 9, 65, 65
-    )
+    sigma = float(np.clip(smoothing, 0, 100))
+    if sigma <= 0:
+        smooth = working.copy()
+    elif max(working.shape[:2]) <= 500:
+        smooth = cv2.bilateralFilter(working, 9, sigma, sigma)
+    else:
+        smooth = cv2.resize(
+            cv2.bilateralFilter(
+                cv2.resize(
+                    working,
+                    (max(1, working.shape[1] // 2), max(1, working.shape[0] // 2)),
+                    interpolation=cv2.INTER_AREA,
+                ),
+                9, sigma, sigma,
+            ),
+            (working.shape[1], working.shape[0]),
+            interpolation=cv2.INTER_LINEAR,
+        )
 
     hsv = cv2.cvtColor(
         smooth, cv2.COLOR_RGB2HSV
     ).astype(np.float32)
 
-    hsv[:, :, 1] *= 1.55
+    hsv[:, :, 1] *= float(np.clip(saturation, 0.5, 2.0))
 
     hsv[:, :, 2] = (
         hsv[:, :, 2] - 127.5
@@ -53,8 +76,9 @@ def apply_cartoon(image, intensity=50):
 
     samples = sample.reshape(-1, 3).astype(np.float32)
 
+    target_k = round(18 - 10 * strength) if (color_levels is None or int(color_levels) <= 0) else int(color_levels)
     k = min(
-        max(8, round(18 - 10 * strength)),
+        max(4, target_k) if color_levels is not None and int(color_levels) > 0 else max(8, target_k),
         len(samples)
     )
 
@@ -76,25 +100,17 @@ def apply_cartoon(image, intensity=50):
             2, cv2.KMEANS_PP_CENTERS
         )
 
-        pixels = vibrant.reshape(-1, 3).astype(np.float32)
+        pixels = vibrant.reshape(-1, 3)
+        centers_f = np.asarray(centers, dtype=np.float32)
+        center_half_norm2 = 0.5 * np.sum(centers_f * centers_f, axis=1)
+        palette_u8 = np.clip(centers_f, 0, 255).astype(np.uint8)
         output = np.empty_like(pixels, dtype=np.uint8)
 
-        for start in range(0, len(pixels), 50000):
-
-            end = min(start + 50000, len(pixels))
-            chunk = pixels[start:end]
-
-            distances = np.sum(
-                (chunk[:, None, :] -
-                 centers[None, :, :]) ** 2,
-                axis=2
-            )
-
-            labels = np.argmin(distances, axis=1)
-
-            output[start:end] = np.clip(
-                centers[labels], 0, 255
-            ).astype(np.uint8)
+        for start in range(0, len(pixels), 200000):
+            end = min(start + 200000, len(pixels))
+            chunk = pixels[start:end].astype(np.float32)
+            labels = np.argmax(chunk @ centers_f.T - center_half_norm2, axis=1)
+            output[start:end] = palette_u8[labels]
 
         colors = output.reshape(vibrant.shape)
 
@@ -112,11 +128,18 @@ def apply_cartoon(image, intensity=50):
         9, 4
     )
 
+    thickness = max(1, int(edge_thickness))
+    if thickness > 1:
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+        edges = cv2.dilate(edges, kernel, iterations=thickness - 1)
+
     cartoon = colors.copy()
 
-    cartoon[edges > 0] = (
-        cartoon[edges > 0] * 0.15
-    ).astype(np.uint8)
+    edge_factor = 1.0 - np.clip(float(edge_strength), 0.0, 100.0) / 100.0
+    if edge_factor < 1.0:
+        cartoon[edges > 0] = (
+            cartoon[edges > 0] * edge_factor
+        ).astype(np.uint8)
 
     cartoon = cv2.resize(
         cartoon, (w, h),

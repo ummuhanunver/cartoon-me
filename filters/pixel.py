@@ -74,14 +74,35 @@ def _remove_single_pixels(labels):
     return cleaned
 
 
-def _reduce_colors(image, num_colors):
+def _apply_bayer_dither(image: np.ndarray, spread: float = 28.0) -> np.ndarray:
+    """Apply subtle 4x4 ordered Bayer dithering before palette quantization."""
+    bayer = (
+        np.array(
+            [
+                [0, 8, 2, 10],
+                [12, 4, 14, 6],
+                [3, 11, 1, 9],
+                [15, 7, 13, 5],
+            ],
+            dtype=np.float32,
+        )
+        / 16.0
+        - 0.5
+    ) * spread
+    h, w = image.shape[:2]
+    tiled = np.tile(bayer, ((h + 3) // 4, (w + 3) // 4))[:h, :w, None]
+    return np.clip(image.astype(np.float32) + tiled, 0, 255).astype(np.uint8)
+
+
+def _reduce_colors(image, num_colors, dithering=False):
     """Repaint the image with its own main colors (k-means palette).
 
     The colors are compared in LAB space, which is closer to how we see
     color differences.
     """
     height, width = image.shape[:2]
-    lab = cv2.cvtColor(image, cv2.COLOR_RGB2LAB).astype(np.float32)
+    work_img = _apply_bayer_dither(image) if dithering else image
+    lab = cv2.cvtColor(work_img, cv2.COLOR_RGB2LAB).astype(np.float32)
 
     # find the palette on a small copy, k-means is slow on many pixels
     scale = min(1.0, 128 / max(height, width))
@@ -142,7 +163,14 @@ def _find_outlines(small):
     return np.isin(pieces, long_pieces)
 
 
-def apply_pixel(image, intensity=50):
+def apply_pixel(
+    image,
+    intensity=50,
+    pixel_size=0,
+    num_colors=0,
+    dithering=False,
+    outline=True,
+):
     """Return a pixel art version of an RGB image.
 
     image: NumPy array, HxWx3, uint8, RGB. It is not modified.
@@ -160,7 +188,8 @@ def apply_pixel(image, intensity=50):
 
     source = np.ascontiguousarray(image)
     height, width = source.shape[:2]
-    block = _block_size(height, width, strength)
+    block = int(pixel_size) if pixel_size and int(pixel_size) > 0 else _block_size(height, width, strength)
+    block = max(1, block)
 
     # keep at least 1 pixel per side so tiny images still work
     small_size = (max(1, round(width / block)), max(1, round(height / block)))
@@ -172,14 +201,16 @@ def apply_pixel(image, intensity=50):
     small = _flatten_and_brighten(small, strength)
 
     # edges are searched before the colors are reduced
-    outlines = _find_outlines(small)
+    outlines = _find_outlines(small) if outline else None
 
     # fewer colors (done on the small image, it is faster and gives the same result)
-    small = _reduce_colors(small, _palette_size(strength))
+    palette_count = int(num_colors) if num_colors and int(num_colors) > 0 else _palette_size(strength)
+    small = _reduce_colors(small, max(2, palette_count), dithering=bool(dithering))
 
     # dark outlines, one block wide; they get stronger with the intensity
-    darkness = 1 - (1 - OUTLINE_DARKNESS) * strength
-    small[outlines] = (small[outlines] * darkness).astype(np.uint8)
+    if outlines is not None:
+        darkness = 1 - (1 - OUTLINE_DARKNESS) * strength
+        small[outlines] = (small[outlines] * darkness).astype(np.uint8)
 
     # enlarge without smoothing so the blocks keep sharp edges
     result = cv2.resize(small, (width, height), interpolation=cv2.INTER_NEAREST)

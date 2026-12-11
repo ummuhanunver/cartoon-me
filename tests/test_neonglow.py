@@ -1,6 +1,6 @@
 import numpy as np
 import pytest
-from filters.neon_glow import apply_neon_glow
+from filters.neonglow import apply_neon_glow
 
 
 def make_image(h=90, w=120):

@@ -1,133 +1,56 @@
-import cv2
+"""Unit tests for the Cartoon filter."""
+
 import numpy as np
+import pytest
+
+from filters.cartoon import apply_cartoon
 
 
-def apply_cartoon(image, intensity=50):
+def _make_sample_image(height: int = 120, width: int = 160) -> np.ndarray:
+    y = np.linspace(0, 255, height, dtype=np.uint8)[:, None]
+    x = np.linspace(0, 255, width, dtype=np.uint8)[None, :]
+    r = np.broadcast_to(x, (height, width)).copy()
+    g = np.broadcast_to(y, (height, width)).copy()
+    b = ((r.astype(np.uint16) + g.astype(np.uint16)) // 2).astype(np.uint8)
+    img = np.stack([r, g, b], axis=-1)
+    img[25:70, 40:100] = [220, 45, 50]
+    return img
 
-    original = image.copy()
-    strength = float(np.clip(intensity, 0, 100)) / 100.0
 
-    if strength == 0:
-        return original
+@pytest.mark.parametrize("size", [(1, 1), (32, 32), (120, 160), (200, 140)])
+@pytest.mark.parametrize("intensity", [0, 50, 100])
+def test_output_shape_and_dtype(size, intensity):
+    img = _make_sample_image(*size)
+    result = apply_cartoon(img, intensity=intensity)
+    assert isinstance(result, np.ndarray)
+    assert result.shape == img.shape
+    assert result.dtype == np.uint8
 
-    h, w = original.shape[:2]
 
-    # 1. Image Resizing
-    scale = min(1.0, 1000 / max(h, w))
+def test_input_not_modified():
+    img = _make_sample_image()
+    before = img.copy()
+    _ = apply_cartoon(img, intensity=80)
+    assert np.array_equal(img, before)
 
-    if scale < 1:
-        working = cv2.resize(
-            original,
-            (max(1, round(w * scale)),
-             max(1, round(h * scale))),
-            interpolation=cv2.INTER_AREA
-        )
-    else:
-        working = original.copy()
 
-    # 2. Bilateral Filtering
-    smooth = working.copy()
+def test_zero_intensity_returns_copy():
+    img = _make_sample_image()
+    result = apply_cartoon(img, intensity=0)
+    assert np.array_equal(result, img)
+    assert result is not img
 
-    for _ in range(5):
-        smooth = cv2.bilateralFilter(
-            smooth, 9, 90, 90
-        )
 
-    # 3. Vibrant Color Enhancement
-    hsv = cv2.cvtColor(
-        smooth, cv2.COLOR_RGB2HSV
-    ).astype(np.float32)
+def test_intensity_clamping_and_effect():
+    img = _make_sample_image()
+    low = apply_cartoon(img, intensity=10)
+    high = apply_cartoon(img, intensity=100)
+    assert np.array_equal(apply_cartoon(img, intensity=-15), img)
+    assert np.array_equal(apply_cartoon(img, intensity=150), high)
+    assert not np.array_equal(low, high)
+    assert not np.array_equal(high, img)
 
-    # Increase saturation
-    hsv[:, :, 1] *= 1.65
 
-    # Increase contrast
-    hsv[:, :, 2] = (
-        hsv[:, :, 2] - 128
-    ) * 1.30 + 128
-
-    hsv = np.clip(hsv, 0, 255).astype(np.uint8)
-
-    vivid = cv2.cvtColor(
-        hsv, cv2.COLOR_HSV2RGB
-    )
-
-    # 4. Gamma Correction
-    gamma = 0.85
-
-    table = (
-        (np.arange(256) / 255.0) ** gamma * 255
-    ).astype(np.uint8)
-
-    vivid = cv2.LUT(vivid, table)
-
-    # 5. Color Quantization
-    lab = cv2.cvtColor(
-        vivid, cv2.COLOR_RGB2LAB
-    ).astype(np.float32)
-
-    lab[:, :, 0] = np.round(
-        lab[:, :, 0] / 36
-    ) * 36
-
-    lab[:, :, 1:] = np.round(
-        (lab[:, :, 1:] - 128) / 18
-    ) * 18 + 128
-
-    lab = np.clip(lab, 0, 255).astype(np.uint8)
-
-    colors = cv2.cvtColor(
-        lab, cv2.COLOR_LAB2RGB
-    )
-
-    # Smooth color regions
-    colors = cv2.bilateralFilter(
-        colors, 5, 35, 35
-    )
-
-    # 6. Edge Detection
-    gray = cv2.cvtColor(
-        smooth, cv2.COLOR_RGB2GRAY
-    )
-
-    gray = cv2.GaussianBlur(
-        gray, (5, 5), 0
-    )
-
-    edges = cv2.Canny(gray, 40, 100)
-
-    # 7. Morphological Dilation
-    if min(gray.shape) >= 64:
-
-        kernel = cv2.getStructuringElement(
-            cv2.MORPH_CROSS, (3, 3)
-        )
-
-        edges = cv2.dilate(
-            edges, kernel, iterations=1
-        )
-
-    # 8. Combine Colors and Comic Outlines
-    comic = colors.copy()
-
-    comic[edges > 0] = (12, 12, 16)
-
-    # 9. Restore Original Size
-    if scale < 1:
-
-        comic = cv2.resize(
-            comic,
-            (w, h),
-            interpolation=cv2.INTER_LINEAR
-        )
-
-    # 10. Intensity Control
-    result = cv2.addWeighted(
-        original,
-        1.0 - strength,
-        comic,
-        strength,
-        0
-    )
-
-    return result
+def test_deterministic_output():
+    img = _make_sample_image()
+    assert np.array_equal(apply_cartoon(img, intensity=50), apply_cartoon(img, intensity=50))

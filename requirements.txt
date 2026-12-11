@@ -1,6 +1,5 @@
-
-streamlit
-opencv-python
-numpy
-Pillow
-pytest
+streamlit>=1.46,<2
+numpy>=1.26,<3
+opencv-python-headless>=4.9,<6
+Pillow>=10,<14
+pytest>=8,<10
