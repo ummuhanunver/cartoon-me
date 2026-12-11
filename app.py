@@ -18,6 +18,10 @@ from pathlib import Path
 from PIL import Image
 
 from filters.registry import FILTERS, POST_PARAMS, get_default_params
+
+# Filters intentionally hidden from the app.
+REMOVED_FILTERS = {"Watercolor", "Halftone", "Vintage Film"}
+FILTERS = {name: spec for name, spec in FILTERS.items() if name not in REMOVED_FILTERS}
 from utils.image_processing import run_filter
 from utils.image_utils import (
     compute_image_hash,
@@ -25,16 +29,15 @@ from utils.image_utils import (
     encode_image_bytes,
     make_preview_copy,
 )
-from utils.result_tray import (
+from utils.gallery import (
     cleanup_stale_sessions,
-    clear_tray,
+    clear_gallery,
     delete_entry,
-    get_session_dir,
+    get_gallery_session_dir,
     handle_new_image,
     prune_missing_entries,
     restore_entry_settings,
     save_entry,
-    toggle_pin,
 )
 
 ASSET_DIR = Path(__file__).parent / "assets"
@@ -61,10 +64,10 @@ def _init_session_state() -> None:
         st.session_state.session_id = uuid.uuid4().hex[:12]
         cleanup_stale_sessions(current_session_id=st.session_state.session_id)
 
-    if "tray_entries" not in st.session_state:
-        st.session_state.tray_entries = []
+    if "gallery_entries" not in st.session_state:
+        st.session_state.gallery_entries = []
     else:
-        st.session_state.tray_entries = prune_missing_entries(st.session_state.tray_entries)
+        st.session_state.gallery_entries = prune_missing_entries(st.session_state.gallery_entries)
 
     first_filter = next(iter(FILTERS))
     if "selected_filter" not in st.session_state or st.session_state.selected_filter not in FILTERS:
@@ -182,13 +185,7 @@ def _mix_effect_callback() -> None:
     cur_secondary = st.session_state.mix_settings.get(cur_primary, {}).get("mix_filter", "None")
     fun_pairs = [
         ("Cartoon", "Neon Glow"),
-        ("Watercolor", "Pencil Sketch"),
-        ("Pop Art", "Halftone"),
-        ("Pixel Art", "Vintage Film"),
         ("Neon Glow", "Pixel Art"),
-        ("Halftone", "Vintage Film"),
-        ("Cartoon", "Halftone"),
-        ("Pencil Sketch", "Vintage Film"),
     ]
     all_pairs = [(a, b) for a in names for b in names if a != b]
     candidates = [p for p in fun_pairs if p[0] in FILTERS and p[1] in FILTERS and p != (cur_primary, cur_secondary)]
@@ -276,7 +273,7 @@ def _get_fullres_download_bytes(
         try:
             rendered = run_filter(filter_name, img_entry["full"], intensity=intensity, params=params)
         except Exception:
-            # If the original is no longer in this session, use the saved tray preview below.
+            # If the original is no longer in this session, use the saved gallery preview below.
             rendered = None
 
     if rendered is None:
@@ -295,7 +292,7 @@ def _get_fullres_download_bytes(
 
 
 _init_session_state()
-session_dir = get_session_dir(st.session_state.session_id)
+session_dir = get_gallery_session_dir(st.session_state.session_id)
 
 st.markdown("""
 <style>
@@ -679,8 +676,8 @@ if uploaded is not None:
             st.session_state.preview_cache = {}
             st.session_state.last_applied_result = None
             st.session_state.fullres_cache = {}
-            st.session_state.tray_entries = handle_new_image(
-                st.session_state.tray_entries, session_dir, img_hash
+            st.session_state.gallery_entries = handle_new_image(
+                st.session_state.gallery_entries, session_dir, img_hash
             )
         active_image_hash = img_hash
         active_image_entry = st.session_state.decoded_images.get(img_hash)
@@ -946,8 +943,8 @@ if (apply_clicked or mix_effect_clicked) and active_image_entry is not None and 
             "preview": result_preview,
             "elapsed": result_elapsed,
         }
-        st.session_state.tray_entries, _ = save_entry(
-            st.session_state.tray_entries,
+        st.session_state.gallery_entries, _ = save_entry(
+            st.session_state.gallery_entries,
             session_dir=session_dir,
             image_hash=active_image_hash,
             filter_name=selected,
@@ -1055,61 +1052,34 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-tray_entries = st.session_state.tray_entries
-if tray_entries:
-    pinned_count = sum(1 for e in tray_entries if e.get("pinned", False))
-    tray_filter_options = ["All", "Pinned only"] + sorted({e["filter_name"] for e in tray_entries})
-    top_left, top_mid, top_right = st.columns([2, 1.2, 1], vertical_alignment="center")
-    with top_left:
-        st.markdown(
-            f'<div class="muted">{len(tray_entries)} result(s) saved in tray · {pinned_count} pinned.</div>',
-            unsafe_allow_html=True,
-        )
+gallery_entries = st.session_state.gallery_entries
+if gallery_entries:
+    gallery_filter_options = ["All"] + sorted({e["filter_name"] for e in gallery_entries})
+    top_mid, top_right = st.columns([1.2, 1], vertical_alignment="center")
     with top_mid:
-        tray_view = st.selectbox(
-            "Filter tray",
-            options=tray_filter_options,
-            key="tray_view_filter",
+        gallery_view = st.selectbox(
+            "Filter gallery",
+            options=gallery_filter_options,
+            key="gallery_view_filter",
             label_visibility="collapsed",
         )
     with top_right:
-        if st.button("Clear tray", key="clear_tray_btn", width="stretch"):
-            if pinned_count > 0:
-                st.session_state.tray_entries = clear_tray(tray_entries, include_pinned=False)
-                st.session_state.confirm_clear_pinned = True
-            else:
-                st.session_state.tray_entries = clear_tray(tray_entries, include_pinned=True)
-                st.session_state.confirm_clear_pinned = False
+        if st.button("Clear gallery", key="clear_gallery_btn", width="stretch"):
+            st.session_state.gallery_entries = clear_gallery(gallery_entries, include_pinned=True)
             st.rerun()
 
-    if tray_view == "Pinned only":
-        visible_entries = [e for e in tray_entries if e.get("pinned", False)]
-    elif tray_view != "All":
-        visible_entries = [e for e in tray_entries if e["filter_name"] == tray_view]
+    if gallery_view != "All":
+        visible_entries = [e for e in gallery_entries if e["filter_name"] == gallery_view]
     else:
-        visible_entries = tray_entries
-
-    if st.session_state.confirm_clear_pinned and any(e.get("pinned", False) for e in st.session_state.tray_entries):
-        warn_col, yes_col, no_col = st.columns([3, 1, 1])
-        with warn_col:
-            st.info("Pinned entries were kept. Also delete pinned entries?")
-        with yes_col:
-            if st.button("Delete pinned too", key="confirm_clear_yes", width="stretch"):
-                st.session_state.tray_entries = clear_tray(st.session_state.tray_entries, include_pinned=True)
-                st.session_state.confirm_clear_pinned = False
-                st.rerun()
-        with no_col:
-            if st.button("Keep pinned", key="confirm_clear_no", width="stretch"):
-                st.session_state.confirm_clear_pinned = False
-                st.rerun()
+        visible_entries = gallery_entries
 
     if not visible_entries:
-        st.info(f"No tray entries match '{tray_view}'.")
+        st.info(f"No gallery entries match '{gallery_view}'.")
 
     for row_start in range(0, len(visible_entries), 6):
         row_items = visible_entries[row_start : row_start + 6]
-        tray_cols = st.columns(6, gap="small")
-        for col, entry in zip(tray_cols, row_items):
+        gallery_cols = st.columns(6, gap="small")
+        for col, entry in zip(gallery_cols, row_items):
             entry_id = entry["id"]
             with col:
                 st.markdown('<div class="gallery-card">', unsafe_allow_html=True)
@@ -1125,58 +1095,48 @@ if tray_entries:
                     else entry["filter_name"]
                 )
                 st.markdown(
-                    f'<div class="gallery-title">{pin_badge}{emoji_badge} {html.escape(mix_label)}</div>'
+                    f'<div class="gallery-title">{emoji_badge} {html.escape(mix_label)}</div>'
                     f'<div class="gallery-meta">Intensity {entry["intensity"]}% · {entry["processing_time"]:.2f} s</div>',
                     unsafe_allow_html=True,
                 )
 
-                pin_val = st.toggle(
-                    "📌 Pin",
-                    value=bool(entry.get("pinned", False)),
-                    key=f"tray_pin_{entry_id}",
-                )
-                if pin_val != bool(entry.get("pinned", False)):
-                    st.session_state.tray_entries = toggle_pin(
-                        st.session_state.tray_entries, entry_id, pinned=pin_val
-                    )
-
                 b1, b2 = st.columns(2, gap="small")
                 with b1:
-                    dl_fmt_tray = st.session_state.get("download_format", "PNG")
-                    dl_q_tray = st.session_state.get("download_quality", 92)
-                    ext_t = "jpg" if dl_fmt_tray == "JPG" else "png"
-                    mime_t = "image/jpeg" if dl_fmt_tray == "JPG" else "image/png"
-                    slug_t = entry["filter_name"].lower().replace(" ", "_")
+                    dl_fmt_gallery = st.session_state.get("download_format", "PNG")
+                    dl_q_gallery = st.session_state.get("download_quality", 92)
+                    ext_g = "jpg" if dl_fmt_gallery == "JPG" else "png"
+                    mime_g = "image/jpeg" if dl_fmt_gallery == "JPG" else "image/png"
+                    slug_g = entry["filter_name"].lower().replace(" ", "_")
                     try:
-                        tray_download_data = _get_fullres_download_bytes(
+                        gallery_download_data = _get_fullres_download_bytes(
                             entry["image_hash"],
                             entry["filter_name"],
                             entry["intensity"],
                             entry.get("params", {}),
-                            dl_fmt_tray,
-                            int(dl_q_tray),
+                            dl_fmt_gallery,
+                            int(dl_q_gallery),
                             fallback_preview_path=entry.get("preview_path"),
                             fallback_thumb_path=entry.get("thumb_path"),
                         )
                     except Exception as download_error:
-                        tray_download_data = None
+                        gallery_download_data = None
                         st.caption(f"Download unavailable: {download_error}")
 
                     st.download_button(
                         "Download",
-                        data=tray_download_data if tray_download_data is not None else b"",
-                        file_name=f"cartoon_me_{slug_t}_{entry_id[:6]}.{ext_t}",
-                        mime=mime_t,
+                        data=gallery_download_data if gallery_download_data is not None else b"",
+                        file_name=f"cartoon_me_{slug_g}_{entry_id[:6]}.{ext_g}",
+                        mime=mime_g,
                         on_click="ignore",
-                        key=f"tray_dl_{entry_id}",
+                        key=f"gallery_dl_{entry_id}",
                         width="stretch",
                         help="Download full-resolution image",
-                        disabled=tray_download_data is None,
+                        disabled=gallery_download_data is None,
                     )
                 with b2:
-                    if st.button("Delete", key=f"tray_del_{entry_id}", width="stretch", help="Delete from gallery"):
-                        st.session_state.tray_entries = delete_entry(
-                            st.session_state.tray_entries, entry_id
+                    if st.button("Delete", key=f"gallery_del_{entry_id}", width="stretch", help="Delete from gallery"):
+                        st.session_state.gallery_entries = delete_entry(
+                            st.session_state.gallery_entries, entry_id
                         )
                         st.rerun()
 
